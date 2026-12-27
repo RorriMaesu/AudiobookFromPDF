@@ -89,6 +89,10 @@ GUIDE = {
     "hypothalamus": "high-poh-thal-uh-muss",
     "thalamus": "thal-uh-muss",
     "amygdala": "uh-mig-duh-luh",
+    "precentral": "pre-central",
+    "disinhibition": "dis-inhibition",
+    "cortices": "cortisees",
+    "plexuses": "plexusses",
     "meninges": "muh-nin-jeez",
     "medulla": "muh-dull-uh",
     "medulla oblongata": "muh-dull-uh ob-long-gah-tuh",
@@ -247,10 +251,16 @@ _WINDOWS["chordae tendineae"] = "cordy ten-dinny-e"
 PROFILES = {
     "qwen:Mira": _QWEN,
     "qwen:Rowan": _QWEN,
-    "windows:TTS_MS_EN-US_DAVID_11.0": {**_WINDOWS, "diastole": GUIDE["diastole"]},
+    "windows:TTS_MS_EN-US_DAVID_11.0": {
+        **_WINDOWS, **{k: GUIDE[k] for k in ("diastole", "precentral", "disinhibition",
+                                           "cortices", "plexuses")},
+    },
     "windows:TTS_MS_EN-US_ZIRA_11.0": _WINDOWS,
 }
 EVIDENCE = {
+    "precentral": {"precentral gyrus", "precentral gyrus of the frontal cortex"},
+    "cortices": {"cortex", "cerebral cortex"},
+    "plexuses": {"plexus", "nerve plexus", "choroid plexus"},
     "vena cava": {"vena cava", "superior vena cava", "inferior vena cava"},
     "venae cavae": {"venae cavae", "superior vena cava", "inferior vena cava"},
     "Purkinje": {"purkinje", "purkinje fibers", "purkinje fiber"},

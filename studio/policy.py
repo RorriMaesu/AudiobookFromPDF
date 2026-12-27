@@ -28,6 +28,7 @@ DIRECTIVE = re.compile(
     r"(?:read|see|open|use|try)\s+(?:the|this|a|these)\s+(?:web|site|link|video|article|interactive|simulation|animation|online))\b"
 )
 SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9“\"‘])")
+SPOKEN_SENTENCE = re.compile(r'(?<=[.!?])\s+(?=\(?[A-Z0-9“"‘])')
 
 
 def normalize(text):
@@ -103,7 +104,10 @@ def clause_cut(sentence, limit):
 def parts(text, limit=320, prefer_clauses=True):
     """Bound inference length without dropping the tail of long sentences."""
     current = ""
-    for sentence in SENTENCE.split(text):
+    # A complete sentence in parentheses is a good place to pause. Otherwise
+    # a long aside may push just its last word into a recording of its own.
+    boundaries = SPOKEN_SENTENCE if prefer_clauses else SENTENCE
+    for sentence in boundaries.split(text):
         if len(current) + len(sentence) + 1 > limit and current:
             yield current
             current = ""

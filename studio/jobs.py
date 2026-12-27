@@ -25,12 +25,19 @@ def execute(job, session=None):
         root = project(job["key"])
         return check_audio.verify(root, read_book(root), job["edition"], progress,
                                   lambda: (DATA / "stop").exists(), full=job.get("full", False))
+    if job["action"] == "music_bed":
+        import music
+        root = project(job["key"])
+        book = read_book(root)
+        return music.ensure_bed(book, job["prefs"], progress, lambda: (DATA / "stop").exists(),
+                                chapter_index=job.get("chapter_index"))
     if job["action"] == "render":
         import audio
         root = project(job["key"])
         book = read_book(root) if job.get("trial") is None else None
         return audio.render(root, book, job["prefs"], job["voice"], progress, job.get("only"),
-                            lambda: (DATA / "stop").exists(), session=session, trial=job.get("trial"))
+                            lambda: (DATA / "stop").exists(), session=session, trial=job.get("trial"),
+                            mix_music=bool(job.get("mix_music", False)))
     raise StudioError("Unknown job type.")
 
 
@@ -48,6 +55,18 @@ class Session:
             self.engine.select(voice, fingerprint)
         return self.engine
 
+    def release(self):
+        if self.engine is not None:
+            import gc
+            self.engine = None
+            gc.collect()
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except ImportError:
+                pass
+
     def run(self, stream):
         import speaker
         for line in stream:
@@ -64,10 +83,11 @@ class Session:
                 return
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     try:
         prepare()
-        if sys.argv[1:] == ["--session"]:
+        if "--session" in argv:
             # EOF on parent exit also releases a resident GPU model.
             Session().run(sys.stdin.buffer)
         else:
@@ -82,4 +102,9 @@ if __name__ == "__main__":
         elif "out of memory" in str(exc).lower():
             message = "The GPU ran out of memory. Close other GPU jobs or choose a Windows voice."
         send(error=message)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

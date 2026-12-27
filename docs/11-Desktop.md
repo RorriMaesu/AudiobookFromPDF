@@ -4,27 +4,27 @@ This first working build turns digital PDFs into audio. It opens in a Windows de
 
 ## Open the app
 
-On a configured PC, double-click **Start-Studio.cmd**. You can drop a PDF on the window, use **Open PDF** or select the most recently opened project under **Continue editing**.
+On a configured PC, double-click **Start-Studio.cmd** (or run the portable `dist\AudiobookFromPDF\AudiobookFromPDF.exe` built by `packaging\Build-Windows.ps1`). You can drop a PDF on the window, use **Open PDF** (`Ctrl+O`), or pick any recent project under **Continue editing** (**Library** returns to this screen anytime).
 
 ### First setup on a new PC
 
-Use a non-system drive with room for audio. The tested desktop interpreter is 64-bit Python 3.10 on Windows. The development build expects a Python installation with pip and venv available. Open PowerShell in the repository folder on the data drive and run the following once. Dependency installation requires network access. A normal conversion uses local files.
+Use a non-system drive with room for audio. Open PowerShell in the repository folder on the data drive and run the turnkey setup script once:
 
 ```powershell
-$root = (Get-Location).Path
-if ([IO.Path]::GetPathRoot($root).TrimEnd('\') -in @('C:', $env:SystemDrive)) {
-    throw 'Open the project on a non-system drive first.'
-}
-$env:TMP = $env:TEMP = Join-Path $root '.local\temp'
-$env:PIP_CACHE_DIR = Join-Path $root '.local\cache\pip'
-$env:PYTHONDONTWRITEBYTECODE = '1'
-New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
-python -B -m venv .venv
-.\.venv\Scripts\python.exe -B -m pip install -r requirements-desktop.txt
-.\Start-Studio.cmd
+powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1
+# Optional: link an existing local ComfyUI portable folder for Qwen3-TTS, ACE-Step 1.5, and Whisper:
+powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1 -PortableAI "M:\ComfyUI"
 ```
 
-The launcher prefers the project's virtual environment. Otherwise it uses the Python already on PATH. Use **Windows** voices for the first run. GPU support is optional. No ComfyUI server is needed.
+You can also configure or inspect local AI runtimes and clean temporary caches directly inside the app via **Local AI** in the top bar.
+
+### Build a portable Windows executable
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\Build-Windows.ps1
+```
+
+This creates a self-contained portable folder in `dist\AudiobookFromPDF\` (never unpacking to `C:\`) and verifies startup with `--check`.
 
 ## Make a listening copy
 
@@ -34,6 +34,8 @@ The launcher prefers the project's virtual environment. Otherwise it uses the Py
 4. Open **Skipped** to inspect omissions. **Original** shows extracted text. **Restore** and **Skip** override the current preset for a single passage. **Reset passage** clears that passage's edit, take choice and inclusion override.
 5. Choose a voice and click **Preview**. **New take** makes a new recording of the selected passage. **Previous take** moves back one version. Windows speech is deterministic, so edit the text to change its delivery. Qwen uses a different seed for a new take. The selected version is used on the next export.
 6. Select **Create audiobook**. **Stop** requests cancellation after the current operation. Reopen the same project and start again to reuse completed WAVs. A cached passage must match the voice, spoken text and take number. Each chapter gets a numbered MP3. The final M4B contains chapter markers. Use **Show files** to open the result folder.
+
+For a single chapter from a structured textbook, open the M4B in a player that supports chapters. The studio uses spoken numbered headings and the chapter review as navigation points. Repeated section headings inside the review stay together. Multi-chapter exports keep one marker per chapter.
 
 The studio waits for an explicit export click. A long GPU render can take longer than the book's listening time. Start with a few pages to check pronunciation. Page filtering cannot reconstruct the beginning of a sentence from a page you excluded.
 
@@ -140,6 +142,13 @@ The initial compatibility check covers the desktop RTX 5060 Ti, the tested Qwen 
 
 Set up both synthetic voices as described above. Close other GPU jobs. From the project root run `python -B tools/benchmark_qwen.py`. The test starts fresh workers, writes to the private `benchmark` folder, compares SHA-256 hashes and exits with an error on a difference. It never uses the book's cached recordings. [Inspect the original prompts and seeds](../tools/benchmark_qwen.py) or [view the measured run](../planning/gpu-results.json). Matching these clips establishes parity on the tested inputs. It cannot guarantee every future sentence or pronunciation.
 
+## Background music, export options & keyboard shortcuts
+
+- **Background music (`Ctrl+M`):** Automatically detects book mood or lets you choose from six curated instrumental styles (*Focus Study*, *Warm Documentary*, *Cinematic Wonder*, *Suspense Underscore*, *Calm Ambient*, *Warm Lo-Fi Study*), optional per-chapter variation, **ACE-Step 1.5** GPU generation, **Ambient Synth** CPU fallback, or a custom local track. Preview the music alone or **Preview with narrator** to hear the live auto-balanced mix before exporting. See [13-Background-Music.md](13-Background-Music.md) for VRAM architecture and acoustic benchmarks.
+- **Export options (`Ctrl+E`):** Set audiobook title, author, narrator credit, release year, embedded cover artwork (`.jpg`/`.png`) for M4B & MP3, audio bitrates, dry-narration loudness normalization, lossless **FLAC** chapter masters, sample-accurate **WebVTT + SRT** transcripts, and an optional copy destination folder.
+- **Local AI & storage:** Click **Local AI** in the header to link your local portable folder, verify detected voices/models/FFmpeg, inspect disk usage, and safely clean temporary & preview files.
+- **Shortcuts (`F1`):** `Ctrl+O` open PDF, `Ctrl+S` save edit, `Ctrl+F` find in chapter, `Ctrl+M` background music, `Ctrl+P` pronunciations, `Ctrl+E` export options, `Ctrl+Enter` create audiobook.
+
 ## Storage and privacy
 
 Application-managed files default to `.local` beside the source. Set `AUDIOBOOK_DATA` to an absolute private folder on another non-system volume to override it. The guard rejects C: and the Windows system drive for these files. Model caches, temporary work and intermediate recordings use that data folder. Windows, installed applications and graphics drivers may maintain their own small caches independently.
@@ -151,6 +160,8 @@ Each book has a content fingerprint. Its folder contains a versioned extraction 
 The reference PDF produced a plan for 28 lesson tracks, 136 confirmed section headings and 187 interactive panels, eight spanning a page break. PDF pages 50 and 843 retained their recaps. Two addresses split across pages were matched without removing the same biological term in ordinary prose.
 
 The revised Chapter 19 export included five passages previously mistaken for captions. It used 734 recordings, reusing 423 from the earlier Windows voice run. It joined 28 recordings across page boundaries. Both formats decoded end to end at about 2 hours 26 minutes. A separate two-chapter fixture checked the second marker and selective regeneration.
+
+A separate Chapter 13 test with Microsoft David produced 459 recordings covering the lesson and review. Both formats decoded through the final sentence at about 1 hour 35 minutes. The M4B contained six navigation points. The test used project edits to read three tables in row order. Check table content in the script before recording other chapters. Automatic caption filtering alone cannot reconstruct table columns.
 
 The full check on this Microsoft David export took about eight minutes with Whisper small.en on an RTX 5060 Ti. Rechecking the same audio reused all 734 transcripts in 4.7 seconds. The updated comparison flagged 129 recordings, including 122 wording differences. Two apparent omissions were audible in the recordings. Treat this count as a listening queue, not an error rate. A separate nine-recording Mira excerpt had no flags.
 

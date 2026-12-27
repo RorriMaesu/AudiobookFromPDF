@@ -1,5 +1,7 @@
 """Qt lifecycle for one local worker, including the idle Qwen preview process."""
 import json
+from pathlib import Path
+import sys
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
 
@@ -52,7 +54,10 @@ class Worker(QObject):
         proc.readyReadStandardError.connect(proc.readAllStandardError)
         proc.finished.connect(self._exit)
         proc.errorOccurred.connect(self._failed)
-        args = ["-B", "-u", str(ROOT / "studio/jobs.py")]
+        if getattr(sys, "frozen", False) and Path(program).resolve() == Path(sys.executable).resolve():
+            args = ["--worker"]
+        else:
+            args = ["-B", "-u", str(ROOT / "studio/jobs.py")]
         if self.key is not None:
             args.append("--session")
             proc.started.connect(self._dispatch)

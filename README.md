@@ -4,9 +4,9 @@
 
 **Listen to the lesson. Skip the links. Keep the recap.**
 
-Windows desktop alpha &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; MP3 and chaptered M4B
+Windows desktop &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; Local ACE-Step 1.5 music &nbsp; · &nbsp; Auto-balanced MP3, M4B & FLAC
 
-[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
+[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
 
 </div>
 
@@ -18,12 +18,23 @@ On page 50 of our anatomy textbook, the glossary ends halfway down the page. The
 
 ## Make your first audiobook
 
-1. Use the [Windows setup guide](docs/11-Desktop.md) once. Open **Start-Studio.cmd** on a non-system drive.
-2. Drop a digital PDF into the window. Select a chapter and choose **Only this** to start small. You can also enter physical PDF page numbers.
-3. Choose a narrator and **Preview**. Look under **Skipped** to see which passages were left out.
-4. Select **Create audiobook**. Choose **Show files** when it finishes. The app retains completed recordings for future edits.
+1. Run `powershell -ExecutionPolicy Bypass -File Setup-Windows.ps1` once on a non-system drive (or use the [Windows setup guide](docs/11-Desktop.md)). Open **Start-Studio.cmd** (or build a standalone portable `.exe` with `packaging/Build-Windows.ps1`).
+2. Drop a digital PDF into the window, or reopen any project from the **Continue editing** library. Select chapters and physical PDF pages.
+3. Choose a narrator (Windows voices or local **Qwen3-TTS GPU**) and **Preview**. Inspect **Skipped** passages, edit text, or tune **Pronunciations**.
+4. Open **Background music** (`Ctrl+M`) to enable automatic local music (**ACE-Step 1.5 XL Turbo** on GPU, **Ambient Synth** on CPU, or a custom local track) with automatic mood detection and vocal-preserving audio balancing.
+5. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
+6. Select **Create audiobook** and choose **Show files** when it finishes. Completed recordings and music beds stay cached for instant re-exports.
 
-This is a source build. It uses installed Windows voices or an optional locally configured Qwen3-TTS worker. Scans need OCR beforehand. Unfamiliar layouts and scientific notation still need review. There is no bundled installer yet.
+## Automatic local background music & broadcast audio balancing
+
+**Locally composed, zero cloud APIs, zero VRAM crashes.** Open **Background music** (`Ctrl+M`) to turn on automatic underscoring for any book.
+
+![Background music dialog showing ACE-Step 1.5 XL Turbo, Auto mood detection, automatic audio balancing, and live narrator preview controls.](docs/screens/background-music.png)
+
+- **Auto mood matching:** Analyzes book structure and prose offline to pick an unobtrusive instrumental mood (*Focus Study*, *Warm Documentary*, *Cinematic Wonder*, *Suspense Underscore*, *Calm Ambient*, or *Warm Lo-Fi Study*), with optional per-chapter variations.
+- **ACE-Step 1.5 XL Turbo (Local GPU) + Zero-OOM isolation:** Runs 48 kHz stereo diffusion inside an isolated short-lived subprocess with pre-torch DynamicVRAM (`comfy-aimdo`), stage-by-stage CLIP → DiT → VAE unloading, `torch.inference_mode()` decoding, and equal-power seamless crossfade looping. Any resident Qwen3-TTS GPU worker is automatically released first so TTS and music generation never collide in VRAM. Includes a zero-VRAM **Ambient Synth (CPU)** engine and **Custom Audio File** import.
+- **Broadcast-grade auto-balancing:** Measures voice and music loudness independently (ITU-R BS.1770 / EBU R128), carves a vocal clarity EQ pocket (`550 Hz` & `1.8 kHz`), applies **120 ms lookahead smooth sidechain ducking** (`110 ms` attack, `1100 ms` release — zero swallowed consonants, zero choppy pumping), adds graceful chapter intro/outro fades, and masters to **−19 LUFS / −2 dBTP** (or −16 LUFS podcast target) with zero clipping.
+- **Verified speech clarity:** Across *Subtle* (+28.5 dB speech-to-music ratio), *Balanced* (+24.4 dB), and *Cinematic* (+20.7 dB), local Whisper `small.en` produced **100% character-identical** transcripts compared to dry narration. [Read the full model research, VRAM telemetry, and audio benchmarks](docs/13-Background-Music.md).
 
 ## Local narration on an RTX 5060 Ti
 
@@ -110,10 +121,10 @@ In the HTML prototype, both narrators read the same original passage based on th
 
 | Topic | Documentation |
 | --- | --- |
-| Product and editor | [Studio](docs/01-Studio.md) · [PDF to script](docs/02-Script.md) |
-| Speech experiments | [Voice research](docs/03-Voices.md) · [Local models and rollout](docs/10-Local-AI.md) |
+| Product and editor | [Studio](docs/01-Studio.md) · [PDF to script](docs/02-Script.md) · [Desktop guide](docs/11-Desktop.md) |
+| Local AI & audio | [Voice research](docs/03-Voices.md) · [Local models and rollout](docs/10-Local-AI.md) · [Background music & balancing](docs/13-Background-Music.md) |
 | Architecture | [Worker contracts and recovery](docs/04-Engineering.md) · [Storage and installation](docs/05-Storage.md) |
-| Production | [Sound and export](docs/06-Audio.md) · [Acceptance tests](docs/08-Verification.md) |
+| Production | [Sound and export](docs/06-Audio.md) · [Pronunciations](docs/12-Pronunciations.md) · [Acceptance tests](docs/08-Verification.md) |
 | Textbooks | [Drive mode](docs/09-Textbook.md) · [Profile JSON](planning/drive-profile.json) · [Measured results](planning/local-results.json) |
 | Roadmap | [Original roadmap](docs/07-Delivery.md) · [Prioritized textbook milestone](docs/10-Local-AI.md#revised-implementation-order) · [Issue backlog](planning/backlog.csv) |
 

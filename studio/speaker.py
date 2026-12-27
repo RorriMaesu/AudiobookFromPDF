@@ -61,6 +61,11 @@ def session_key(job):
     if (job["action"] != "render" or not job["voice"].startswith("qwen:")
             or not job["prefs"].get("keep_gpu", True)):
         return None
+    music_cfg = job["prefs"].get("music")
+    if (isinstance(music_cfg, dict) and music_cfg.get("engine") == "acestep"
+            and (job.get("mix_music") or (job.get("only") is None and music_cfg.get("enabled")))):
+        # Retire any resident Qwen worker before an ACE-Step 1.5 GPU run so VRAM never collides.
+        return None
     root = Path(read(DATA / "qwen.json")["portable"])
     model = (model_path(root) / "model.safetensors").resolve()
     stat = model.stat()

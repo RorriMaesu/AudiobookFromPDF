@@ -34,7 +34,14 @@ def chapter_pcm(folder, items, cancelled):
         with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
             try:
-                cursor = 0
+                intro_samples = round(float(group[0].get("intro", 0.0)) * RATE)
+                if intro_samples < 0 or intro_samples > RATE * 30:
+                    raise StudioError("The chapter timeline has a gap or overlap. Export the book again.")
+                if intro_samples:
+                    lead = proc.stdout.read(intro_samples * 2)
+                    if len(lead) != intro_samples * 2:
+                        raise StudioError("The chapter audio ends early. Export the book again.")
+                cursor = intro_samples
                 for item in group:
                     checkpoint(cancelled)
                     if (round(item["start"] * RATE) != cursor or not 0 < item["duration"] <= 241):
@@ -47,8 +54,9 @@ def chapter_pcm(folder, items, cancelled):
                         raise StudioError("The chapter audio ends early. Export the book again.")
                     cursor = end
                     yield item, pcm
-                # Drain any small amount of encoder padding before waiting.
-                if len(proc.stdout.read(RATE * 2 + 1)) > RATE * 2 or proc.wait(timeout=30):
+                # Drain any small amount of encoder padding or configured outro before waiting.
+                tail_budget = max(RATE, round(float(group[0].get("outro", 0.0)) * RATE) + RATE)
+                if len(proc.stdout.read(tail_budget * 2 + 1)) > tail_budget * 2 or proc.wait(timeout=30):
                     raise StudioError("The chapter audio does not match the timeline. Export it again.")
             finally:
                 if proc.poll() is None:

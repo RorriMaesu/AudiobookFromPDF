@@ -3,6 +3,7 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 import re
 
+from medical import GUIDE
 from narration import TERMS
 
 NUMERALS = {word: str(i) for i, word in enumerate((
@@ -10,7 +11,7 @@ NUMERALS = {word: str(i) for i, word in enumerate((
     "fifteen sixteen seventeen eighteen nineteen").split())}
 SCALES = {"thousand": 1000, "million": 1000000, "billion": 1000000000}
 INITIALS = re.compile(r"\b(?:" + "|".join(r"[ .-]+".join(code) for code in
-                      (*TERMS, "BPM", "DNA", "RNA", "ATP", "EKG", "MRI", "CT")) + r")\b")
+                      (*TERMS, "BPM", "DNA", "RNA", "ATP", "EKG", "MRI", "CT", "PNS", "CNS", "CSF")) + r")\b")
 # Canonicalize only following a number. Keep each physical unit distinct.
 MEASUREMENTS = {
     "kg": "kilogram", "lb": "pound", "lbs": "pound", "μg": "microgram",
@@ -24,13 +25,29 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 MEANING = frozenset("no never not without cannot absent before after left right increase decrease "
                     "increases decreases above below higher lower more less".split())
 LABELS = ("No transcript", "Quantity", "Meaning", "Missing", "Extra", "Wording", "Matched")
-COMPOUNDS = re.compile(r"\b(?:(?:pre|after)[ -]load|heart[ -]strings?|hemi[ -]blocks?|"
+COMPOUNDS = re.compile(r"\b(?:(?:pre|after)[ -]load|brain[ -]stem|heart[ -]strings?|hemi[ -]blocks?|"
                        r"chemo[ -]receptors?|blood[ -]stream|heart[ -]beats?)\b")
+NERVE_NUMBERS = {v: str(i) for i, v in enumerate("I II III IV V VI VII VIII IX X XI XII".split(), 1)}
+
+
+def label_number(match):
+    kind, major, minor = match.groups()
+    major, minor = NUMERALS.get(major, major), NUMERALS.get(minor, minor)
+    if major.isdecimal() and minor.isdecimal():
+        return f"{kind} {major}.{minor}"
+    return match[0]
 
 
 def tokens(text):
     text = INITIALS.sub(lambda m: re.sub("[ .-]", "", m[0]), text)
+    # Restrict ambiguous number formats to the labels that disambiguate them.
+    text = re.sub(r"\b(?i:cranial nerve) ([IVX]+)\b",
+                  lambda m: "cranial nerve " + NERVE_NUMBERS.get(m[1], m[1]), text)
     text = text.casefold().replace("’", "'")
+    text = re.sub(r"\b(table|figure|section) (\w+) point (\w+)\b",
+                  label_number, text)
+    text = re.sub(r"(?<=\d)°", " degrees ", text)
+    text = re.sub(r"\bgrey\b", "gray", text)
     text = COMPOUNDS.sub(lambda m: re.sub("[ -]", "", m[0]), text)
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
     text = re.sub(r"(?<=\d)[–-](?=\d)", " to ", text)
@@ -72,8 +89,8 @@ def pronunciation_pairs(rules):
     """Only consider phonetic cues that leave quantities and meaning words alone."""
     for source, cue in rules.items():
         # Don't reinterpret numbers, unit expressions or arbitrary sentence edits.
-        # The Windows cue for "chyme" has just one syllable.
-        if (("-" not in cue and (source, cue) != ("chyme", "kyme"))
+        # Some tested Windows cues are spelled as single words.
+        if (("-" not in cue and GUIDE.get(source) != cue)
                 or not re.fullmatch(r"[A-Za-z -]+", cue)
                 or not re.fullmatch(r"[A-Za-z'’ -]+", source)):
             continue

@@ -202,13 +202,28 @@ def continuation(previous, row, before, after):
         return False
     if row["page"] - previous["page"] not in (0, 1) or END.search(before):
         return False
-    if previous["text"].startswith("•") or row["text"].startswith("•"):
+    if row["text"].startswith("•"):
         return False
     if before.endswith((":", "...")) or SECTION.match(before):
         return False
+    if previous["text"].startswith("•"):
+        # This PDF uses hanging indents for wrapped learning objectives.
+        a, b = previous.get("box"), row.get("box")
+        return bool(a and b and previous["page"] == row["page"]
+                    and 4 < b[0] - a[0] < 24 and -2 <= b[1] - a[3] <= 4
+                    and after[:1].islower() and len(before.split()) >= 4)
     if re.search(r"\((?:see\s*)?$", before, re.I) or re.match(r"^(?:Figure|Table) \d", after):
         return True
-    return before and after and after[0].islower() and len(before.split()) >= 4
+    if len(before.split()) < 4:
+        return False
+    if after.lstrip('“"‘(')[:1].islower():
+        return True
+    # A recap sometimes crosses columns immediately before an abbreviation.
+    a, b = previous.get("box"), row.get("box")
+    return bool(a and b and a[3] > 680 and b[1] < a[1]
+                and (previous["page"] != row["page"] or b[0] > a[2])
+                and re.search(r"\b(?:to|of|the|a|an|and|or|in|from|by|with)$", before, re.I)
+                and re.match(r"^[A-Z]{2,6} [a-z]", after))
 
 
 def split_group(group, prefer_clauses=True):
@@ -225,7 +240,7 @@ def split_group(group, prefer_clauses=True):
         members = [r for start, end, r in spans if start < cursor and end > i]
         if cursor < len(combined):
             after = "sentence" if END.search(part) else "phrase"
-        elif members[-1]["text"].startswith("•"):
+        elif members[0]["text"].startswith("•"):
             after = "item"
         elif SECTION.match(part) or (len(part.split()) <= 8 and not END.search(part)):
             after = "heading"

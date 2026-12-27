@@ -17,12 +17,30 @@ CHAPTER = re.compile(r"^chapter\s+(?:\d+|[IVXLCDM]+)\b", re.I)
 CAPTION = re.compile(r"^(?:FIGURE|TABLE)\s+\d")
 
 
+def caption_tail(previous, row):
+    """Recognize a small-print figure caption carried over a page break."""
+    if (not previous or previous["kind"] != "caption" or
+            not previous["raw"].startswith("FIGURE ") or
+            previous["raw"].rstrip().endswith((".", "!", "?")) or
+            not row["raw"][:1].islower()):
+        return False
+    top, bottom = row.get("box"), previous.get("box")
+    return bool(top and bottom and row["page"] == previous["page"] + 1
+                and bottom[3] > 680 and top[1] < 78 and abs(top[0] - bottom[0]) < 2
+                and top[3] - top[1] <= 10.2 * len(row["raw"].splitlines()))
+
+
 def restore_prose(book):
     """Correct older v4 snapshots in memory, keeping all row IDs and private edits."""
     for chapter in book["chapters"]:
+        previous = None
         for row in chapter["rows"]:
-            if row["kind"] == "caption" and not CAPTION.match(row["raw"]):
+            if (book.get("structured") and row["kind"] in {"lesson", "caption"}
+                    and caption_tail(previous, row)):
+                row["kind"] = "caption"
+            elif row["kind"] == "caption" and not CAPTION.match(row["raw"]):
                 row["kind"] = "lesson"
+            previous = row
     return book
 
 

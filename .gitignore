@@ -49,7 +49,9 @@ __pycache__/
 **/bin/
 **/obj/
 artifacts/
+build/
 dist/
+*.pyc
 TestResults/
 Thumbs.db
 Desktop.ini

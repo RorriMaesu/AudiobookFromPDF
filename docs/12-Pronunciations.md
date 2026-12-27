@@ -18,7 +18,7 @@ The studio looks for at least four different anatomy terms from a short recognit
 | --- | --- |
 | Mira and Rowan | *vena cava*, *venae cavae*, *chordae tendineae*, *Purkinje*, *sinoatrial*, *bronchi* |
 | Microsoft Zira, US English | *Purkinje*, *chyme*, *ischemia*, *anastomoses*, *bradycardia*, *chordae tendineae* |
-| Microsoft David, US English | The same six as Zira plus *diastole* |
+| Microsoft David, US English | The same six as Zira plus *diastole*, *precentral*, *disinhibition*, *cortices* and *plexuses* |
 | Other voices | Manual rules and auditionable suggestions |
 
 The sets come from listening to short paired recordings. They can still sound different in a longer sentence. In testing, one spelling for *ischemia* prompted a Qwen voice to spell out letters. The Windows voices benefited from a different spelling. Only the Windows set changes this word automatically.

@@ -29,6 +29,8 @@ from speech_scan import chapter_pcm, transcripts
 from policy import clean, speech, parts, defaults, selection, includes, ADDRESS, SUSPECT
 import audio
 import medical
+import mixing
+import music
 import speaker
 
 
@@ -237,6 +239,18 @@ class MedicalTests(unittest.TestCase):
         self.assertIn("my spelling", self.spoken(dict(custom, auto_medical=False)))
         exact = {**self.prefs, **updated(self.prefs, "Venae", "custom", False)}
         self.assertIn("venae cavae", self.spoken(exact))
+
+    def test_david_anatomy_plurals_and_prefixes_need_glossary_evidence(self):
+        voice = "windows:TTS_MS_EN-US_DAVID_11.0"
+        names = set(self.names) | {"cerebral cortex", "precentral gyrus", "nerve plexus", "disinhibition"}
+        rules = medical.profile(names, voice)
+        self.line["text"] = "The precentral gyrus, cortices and plexuses. Disinhibition."
+        result = self.spoken(dict(self.prefs, medical_profile=rules))
+        self.assertEqual(result, "The pre-central gyrus, cortisees and plexusses. dis-inhibition.")
+        self.assertTrue(matches_written_term(result, self.line["text"], rules))
+        self.assertFalse(matches_written_term(result, self.line["text"] + " Except one.", rules))
+        for other in (medical.profile(self.names, voice), medical.profile(names, "qwen:Mira")):
+            self.assertEqual(self.spoken(dict(self.prefs, medical_profile=other)), self.line["text"])
 
     def test_phrase_hints_and_quoted_examples(self):
         self.line["text"] = 'First “phrase.” Try hyaline cartilage, aka “cartilage.” Start another sentence.'
@@ -585,6 +599,60 @@ class SpeechTests(unittest.TestCase):
         restore_prose({"chapters": [{"rows": rows}]})
         self.assertEqual([(r["kind"], r["id"]) for r in rows], [("lesson", "a"), ("caption", "b")])
 
+    def test_caption_ends_on_following_page(self):
+        start = dict(passage("FIGURE 3.4 A cross section showing the"),
+                     kind="caption", box=[72, 711, 510, 729])
+        tail = dict(passage("outer layers.\nThe arrows mark their edges.", 2, "b"),
+                    box=[72, 57, 510, 76])
+        body = dict(passage("The lesson resumes.", 2, "c"), box=[72, 82, 520, 94])
+        book = dict(structured=True, pages=2, chapters=[dict(title="Chapter 3", rows=[start, tail, body])])
+        restore_prose(restore_prose(book))
+        prefs = defaults(book)
+        self.assertEqual(next(selection(book, prefs))[2], [body])
+        prefs["overrides"]["b"] = True
+        self.assertEqual(next(selection(book, prefs))[2], [tail, body])
+        tail["box"][3] = 82  # Body text at the same position
+        restore_prose(book)
+        self.assertEqual(tail["kind"], "lesson")
+
+    def test_wrapped_objective_keeps_the_item_pause(self):
+        rows = [dict(passage("• Name the regions of the"), box=[83, 114, 490, 125]),
+                dict(passage("brain", 1, "b"), box=[96, 126, 145, 137]),
+                dict(passage("• Describe their connections", 1, "c"), box=[83, 138, 460, 149])]
+        def render():
+            return list(compile_chapter({"rows": rows}, rows, self.prefs, True))
+        parts = render()
+        self.assertEqual([p.ids for p in parts], [("a", "b"), ("c",)])
+        self.assertEqual(parts[0].text, "Name the regions of the brain")
+        self.assertEqual(parts[0].after, "item")
+        rows[1]["box"][0] = 83
+        self.assertEqual(len(render()), 3)
+
+    def test_page_turn_before_aside_or_column_initial_abbreviation(self):
+        a = dict(passage("This word has the meaning"), box=[72, 696, 505, 721])
+        b = dict(passage("“little brain.”", 2, "b"), box=[72, 57, 322, 68])
+        self.assertEqual(len(list(compile_chapter({"rows": [a, b]}, [a, b], self.prefs, True))), 1)
+        a = dict(passage("These cells contribute to"), box=[72, 701, 294, 732])
+        b = dict(passage("PNS structures.", 1, "b"), box=[316, 570, 510, 582])
+        self.assertEqual(len(list(compile_chapter({"rows": [a, b]}, [a, b], self.prefs, True))), 1)
+
+    def test_complete_parenthetical_does_not_strand_final_word(self):
+        value = "The first statement ends here. (The second statement is a separate thought.)"
+        chunks = list(parts(value, 68))
+        self.assertEqual(chunks, ["The first statement ends here.", "(The second statement is a separate thought.)"])
+
+    def test_single_chapter_marks_ignore_repeated_review_headings(self):
+        rows = [passage("Chapter 8"), passage("8.1 The first section", 1, "b"),
+                passage("8.2 The second section", 2, "c"),
+                dict(passage("Chapter Review", 3, "d"), kind="recap"),
+                dict(passage("8.1 The first section", 3, "e"), kind="recap")]
+        chapter = dict(title="Chapter 8 Test", rows=rows)
+        timings = [dict(start=i*100, id=r["id"]) for i, r in enumerate(rows)]
+        self.assertEqual(audio.section_marks(chapter, timings),
+                         [(0, "Chapter 8 Test"), (100, rows[1]["text"]),
+                          (200, rows[2]["text"]), (300, "Chapter Review")])
+        self.assertEqual(audio.section_marks(chapter, timings[3:]), [])
+
     def test_gap_and_frame_accounting(self):
         pcm = bytes(120) + b"\x7f\x00"*800 + bytes(1400)
         self.assertEqual(margins(pcm, 1000), (60, 700))
@@ -709,6 +777,17 @@ class GpuTests(unittest.TestCase):
 
 
 class AudioTests(unittest.TestCase):
+    def test_anatomy_labels_keep_the_exact_number(self):
+        self.assertEqual(compare("P N S, C N S and C S F", "PNS, CNS and CSF"), [])
+        self.assertTrue(compare("P N S", "CNS"))
+        self.assertEqual(compare("Table thirteen point three. Cranial nerve VIII.",
+                                 "Table 13.3. Cranial nerve eight."), [])
+        self.assertEqual(compare("Grey matter. Brain stem. 90°", "Gray matter. Brainstem. 90 degrees"), [])
+        self.assertTrue(compare("Cranial nerve IX", "Cranial nerve XI"))
+        self.assertTrue(compare("Table thirteen point one", "Table 13.2"))
+        self.assertTrue(compare("I move", "One move"))
+        self.assertTrue(compare("90°", "90"))
+
     def test_measurements_initials_and_meaning(self):
         for expected, heard in [
             ("C O, S V and H R.", "CO, SV and HR."),
@@ -1103,6 +1182,227 @@ for n, line in enumerate(sys.stdin.buffer, 1):
         self.assertIsNone(self.events[-1][0])
         self.assertIsNone(self.runner.process)
         self.assertEqual(self.send(), 1)
+
+
+class MusicAndBalanceTests(unittest.TestCase):
+    def test_mood_detection_and_vocal_sanitization(self):
+        _, book = get_book()
+        mood, reason = music.analyze_mood(book)
+        self.assertEqual(mood, "focus")
+        self.assertTrue(reason)
+        mystery = dict(title="The Midnight Detective", structured=False, pages=1,
+                       chapters=[dict(title="Ch 1", rows=[passage("A shadow crept down the dark corridor toward the suspect and the clue.")])])
+        self.assertEqual(music.analyze_mood(mystery)[0], "suspense")
+        scifi = dict(title="Voyage Beyond the Nebula", structured=False, pages=1,
+                     chapters=[dict(title="Ch 1", rows=[passage("The starship crossed the galaxy toward the ancient planet orbit.")])])
+        self.assertEqual(music.analyze_mood(scifi)[0], "cinematic")
+        cleaned = music.sanitize_instrumental_prompt("warm piano with choir, lead vocals, and singing")
+        self.assertNotIn("vocal", cleaned.lower().replace("no vocals", ""))
+        self.assertNotIn("choir", cleaned.lower())
+        self.assertIn("instrumental", cleaned.lower())
+
+    def test_ambient_seamless_loop_continuity_and_cache(self):
+        import numpy as np
+        import wave
+        _, book = get_book()
+        prefs = dict(defaults(book), music=dict(music.defaults(), enabled=True, engine="ambient",
+                                                mood="auto", duration=20, seed=2026))
+        first = music.ensure_bed(book, prefs, silent)
+        self.assertFalse(first["cached"])
+        self.assertEqual(first["mood"], "focus")
+        path = Path(first["path"])
+        self.assertTrue(path.is_file())
+        with wave.open(str(path), "rb") as w:
+            self.assertEqual(w.getnchannels(), 2)
+            self.assertEqual(w.getframerate(), music.MUSIC_RATE)
+            raw = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+        stereo = raw.reshape(-1, 2)
+        self.assertTrue(np.isfinite(stereo).all())
+        # Equal-power loop wrap continuity: seam jump must be tiny (zero audible click).
+        wrap_jump = float(np.max(np.abs(stereo[0] - stereo[-1])))
+        self.assertLess(wrap_jump, 0.05)
+        second = music.ensure_bed(book, prefs, silent)
+        self.assertTrue(second["cached"])
+        self.assertEqual(second["path"], first["path"])
+        prefs["music"]["seed"] = 2027
+        third = music.ensure_bed(book, prefs, silent)
+        self.assertFalse(third["cached"])
+        self.assertNotEqual(third["path"], first["path"])
+
+    def test_custom_audio_file_import(self):
+        _, book = get_book()
+        prefs = dict(defaults(book), music=dict(music.defaults(), enabled=True, engine="ambient",
+                                                mood="calm", duration=20, seed=333))
+        src_bed = music.ensure_bed(book, prefs, silent)["path"]
+        file_prefs = dict(defaults(book), music=dict(music.defaults(), enabled=True, engine="file",
+                                                     custom_file=src_bed))
+        imported = music.ensure_bed(book, file_prefs, silent)
+        self.assertEqual(imported["engine"], "file")
+        self.assertIsNotNone(music.inspect_music_wav(Path(imported["path"])))
+
+    def test_auto_balancing_quality_and_never_drowns_narration(self):
+        import numpy as np
+        import wave
+        _, book = get_book()
+        voice = next(k for k in speaker.voices() if k.startswith("windows:"))
+        work_dir = DATA / "balance-test"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        clip_a = work_dir / "a.wav"
+        clip_b = work_dir / "b.wav"
+        eng = speaker.load(voice)
+        eng.speak("A heartbeat begins with an electrical signal traveling across the atrium.", clip_a, 1)
+        eng.speak("Pressure differences guide the direction of blood flow through every valve.", clip_b, 2)
+        with wave.open(str(clip_a), "rb") as wa, wave.open(str(clip_b), "rb") as wb:
+            rate = wa.getframerate()
+            pcm = wa.readframes(wa.getnframes()) + bytes(int(rate * 2.5) * 2) + wb.readframes(wb.getnframes())
+        voice_wav = work_dir / "voice_paused.wav"
+        with wave.open(str(voice_wav), "wb") as out:
+            out.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            out.writeframes(pcm)
+
+        prefs = dict(defaults(book), music=dict(music.defaults(), enabled=True, engine="ambient",
+                                                mood="focus", duration=22, seed=777))
+        bed = music.ensure_bed(book, prefs, silent)["path"]
+
+        metrics = {}
+        for name in ("Subtle", "Balanced", "Cinematic"):
+            cfg = dict(prefs["music"], balance=name, target_lufs=-19.0, intro_outro=True)
+            mixed = work_dir / f"mix_{name}.wav"
+            prefix = work_dir / f"stems_{name}"
+            mixing.mix_preview(voice_wav, bed, mixed, cfg, stems_prefix=prefix)
+            m = mixing.analyze_balance(str(prefix) + "_voice.wav", str(prefix) + "_music.wav", mixed)
+            metrics[name] = m
+            self.assertAlmostEqual(m["lufs"], -19.0, delta=1.5, msg=(name, m))
+            self.assertLessEqual(m["true_peak_dbtp"], -1.5, msg=(name, m))
+            self.assertEqual(m["clipped_samples"], 0, msg=(name, m))
+            self.assertGreaterEqual(m["duck_depth_db"], 4.0, msg=(name, m))
+        self.assertGreaterEqual(metrics["Subtle"]["active_smr_db"], 22.0)
+        self.assertGreaterEqual(metrics["Balanced"]["active_smr_db"], 18.0)
+        self.assertGreaterEqual(metrics["Cinematic"]["active_smr_db"], 15.0)
+        self.assertGreater(metrics["Subtle"]["active_smr_db"], metrics["Balanced"]["active_smr_db"])
+        self.assertGreater(metrics["Balanced"]["active_smr_db"], metrics["Cinematic"]["active_smr_db"])
+
+    def test_full_audiobook_export_with_music_cover_flac_transcript_and_verify(self):
+        import imageio_ffmpeg
+        from PySide6.QtGui import QImage, QColor
+        root, book = get_book()
+        voice = next(k for k in speaker.voices() if k.startswith("windows:"))
+        cover = DATA / "cover-test.png"
+        img = QImage(200, 200, QImage.Format_RGB32)
+        img.fill(QColor("#4934bd"))
+        self.assertTrue(img.save(str(cover), "PNG"))
+        copy_dest = DATA / "user-copy-dest"
+        copy_dest.mkdir(parents=True, exist_ok=True)
+
+        prefs = defaults(book)
+        prefs["music"] = dict(music.defaults(), enabled=True, engine="ambient", mood="auto",
+                              duration=20, seed=901, vary_chapters=True, balance="Balanced",
+                              intro_outro=True)
+        prefs["export"] = dict(title="Heart Study Edition", author="Andrew Test",
+                               narrator="David", year="2026", cover=str(cover),
+                               mp3_bitrate="128k", aac_bitrate="128k", flac=True,
+                               transcript=True, copy_to=str(copy_dest))
+        out = audio.render(root, book, prefs, voice, silent)
+        m4b = Path(out["path"])
+        folder = m4b.parent
+        self.assertTrue(m4b.is_file())
+        self.assertEqual(len(list(folder.glob("*.mp3"))), 2)
+        self.assertEqual(len(list(folder.glob("*.flac"))), 2)
+        self.assertEqual(len(list(folder.glob("*.vtt"))), 2)
+        self.assertEqual(len(list(folder.glob("*.srt"))), 2)
+        self.assertTrue((copy_dest / "Heart Study Edition" / m4b.name).is_file())
+        # Verify complete decode, chapter markers, and embedded cover artwork in M4B!
+        res = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin",
+                              "-i", str(m4b), "-f", "null", "-"], capture_output=True, check=True)
+        self.assertIn(b"Chapter #0:1", res.stderr)
+        self.assertIn(b"attached pic", res.stderr)
+        # Verify Whisper timeline checker decodes seamlessly past musical intro/outro!
+        chk_folder, every, count = check_audio.targets(root, book, folder.name, full=True)
+        decoded = list(chapter_pcm(chk_folder, every, lambda: False))
+        self.assertEqual(len(decoded), count)
+        # Changing balance profile reuses 100% of speech recordings AND cached music beds!
+        prefs["music"]["balance"] = "Subtle"
+        rebalanced = audio.render(root, book, prefs, voice, silent)
+        self.assertEqual(rebalanced["reused"], rebalanced["total"])
+        self.assertTrue(rebalanced["music"]["cached"])
+
+    def test_gpu_exclusivity_releases_qwen_for_acestep(self):
+        job_music = dict(action="music_bed", key="a" * 64, prefs=dict(music=dict(enabled=True, engine="acestep")))
+        self.assertIsNone(speaker.session_key(job_music))
+        job_export = dict(action="render", key="a" * 64, voice="qwen:Mira", only=None,
+                          prefs=dict(keep_gpu=True, music=dict(enabled=True, engine="acestep")))
+        self.assertIsNone(speaker.session_key(job_export))
+
+    def test_music_export_setup_dialogs_and_library(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from window import Studio
+        from music_ui import MusicDialog
+        from export_ui import ExportOptionsDialog
+        from setup_ui import SetupDialog
+        app = QApplication.instance() or QApplication([])
+        _, book = get_book()
+        key = "e" * 64
+        write(project(key) / f"book-v{VERSION}.json", book)
+        window = Studio()
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        window.show()
+        window.loaded(key)
+        window.voice.setCurrentIndex(next(i for i in range(window.voice.count())
+                                          if window.voice.itemData(i).startswith("windows:")))
+        app.processEvents()
+
+        # Test MusicDialog: enable ambient music, preview music + mixed narrator, apply!
+        def run_music_dialog(dialog):
+            dialog.enabled.setChecked(True)
+            dialog.engine.setCurrentIndex(dialog.engine.findData("ambient"))
+            dialog.duration.setCurrentIndex(0)  # 30s
+            dialog.balance.setCurrentIndex(dialog.balance.findData("Balanced"))
+            dialog.preview_music.click()
+            start = time.monotonic()
+            while window.busy and time.monotonic() - start < 25:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertFalse(window.busy)
+            self.assertFalse(dialog.running)
+            dialog.stop_audio()
+            dialog.preview_mix.click()
+            start = time.monotonic()
+            while window.busy and time.monotonic() - start < 25:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertFalse(window.busy)
+            self.assertFalse(dialog.running)
+            dialog.stop_audio()
+            dialog.apply_btn.click()
+            return dialog.result()
+
+        with patch("winsound.PlaySound"), patch.object(MusicDialog, "exec", run_music_dialog):
+            window.music_settings()
+        self.assertTrue(read(window.settings)["music"]["enabled"])
+        self.assertIn("Music", window.music_button.text())
+        self.assertTrue(window.preview_with_music.isVisible())
+
+        # Test ExportOptionsDialog
+        exp = ExportOptionsDialog(window)
+        exp.author.setText("Jane Author")
+        exp.flac.setChecked(True)
+        exp.transcript.setChecked(True)
+        exp.save_settings()
+        window.prefs.update(exp.changes)
+        window.save()
+        self.assertEqual(read(window.settings)["export"]["author"], "Jane Author")
+        self.assertTrue(read(window.settings)["export"]["flac"])
+
+        # Test SetupDialog probes without altering config
+        setup = SetupDialog(window)
+        self.assertIn("Always ready", setup.rows["ambient"].text())
+        setup.reject()
+
+        # Test Library navigation
+        window.show_library()
+        self.assertEqual(window.stack.currentIndex(), 0)
+        window.close()
 
 
 def tearDownModule():

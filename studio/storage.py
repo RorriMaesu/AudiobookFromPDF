@@ -4,9 +4,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+        else Path(__file__).resolve().parents[1])
 DATA = Path(os.environ.get("AUDIOBOOK_DATA") or ROOT / ".local").resolve()
 SYSTEM = os.environ.get("SystemDrive", "C:").lower()
 

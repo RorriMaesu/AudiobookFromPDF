@@ -4,7 +4,7 @@ import wave
 import winsound
 
 from PySide6.QtCore import Qt, QTimer, QUrl, QAbstractListModel, QModelIndex
-from PySide6.QtGui import QDesktopServices, QColor, QTextDocument
+from PySide6.QtGui import QDesktopServices, QColor, QKeySequence, QShortcut, QTextDocument
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QFrame, QPushButton, QComboBox,
     QSpinBox, QListWidget, QListWidgetItem, QListView, QPlainTextEdit, QStackedWidget,
@@ -14,12 +14,13 @@ from PySide6.QtWidgets import (
 from storage import ROOT, DATA, StudioError, project, read, write, safe
 from policy import PRESETS, KINDS, defaults, selection, wording, includes, speech
 from reader import VERSION, read_book
-from theme import Banner, STYLE
+from theme import Banner, STYLE, app_icon
 from speech_options import SpeechOptions
 from worker import Worker
 import speaker
 import check_audio
 import medical
+import music
 
 
 def label(value, name="Hint"):
@@ -91,12 +92,14 @@ class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("AudiobookFromPDF   ·   Listening studio")
+        self.setWindowIcon(app_icon())
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
-        self.resize(1190, 845)
-        self.setMinimumSize(990, 690)
+        self.resize(1230, 860)
+        self.setMinimumSize(1010, 700)
         self.book = self.prefs = self.current = self.busy = self.output = None
         self.pron_dialog = None
+        self.music_dialog = None
         self.player = QTimer(self, singleShot=True)
         self.player.timeout.connect(self.silence)
         self.save_timer = QTimer(self, singleShot=True)
@@ -106,37 +109,49 @@ class Studio(QMainWindow):
         main = QVBoxLayout(shell)
         main.setContentsMargins(23, 14, 23, 14)
         main.setSpacing(12)
+        self.library_button = button("Library", self.show_library)
+        self.library_button.hide()
         self.open_button = button("Open PDF", self.choose, "Quiet")
+        self.music_button = button("Background music", self.music_settings)
+        self.music_button.setToolTip("Automatically generate local background music and auto-balance under narration (Ctrl+M).")
+        self.music_button.hide()
+        self.export_button = button("Export options", self.export_settings)
+        self.export_button.setToolTip("Metadata, cover art, lossless FLAC, transcripts, and export destination (Ctrl+E).")
+        self.export_button.hide()
         self.speech_button = button("Speech settings", self.speech_settings)
         self.speech_button.hide()
         self.check_button = button("Check audio", self.check_export)
         self.check_button.hide()
+        self.setup_button = button("Local AI", self.setup_local_ai)
+        self.setup_button.setToolTip("Configure local AI models (Qwen3-TTS, ACE-Step 1.5, Whisper) and storage.")
         self.files = button("Show files", self.reveal)
         self.files.setEnabled(False)
         main.addLayout(line(label("AudiobookFromPDF", "Logo"), label("  /  LISTENING STUDIO", "Tag"),
-                            None, label("●  Local processing   ", "Mint"), self.speech_button,
-                            self.check_button, self.files, self.open_button))
+                            None, label("●  Local   ", "Mint"), self.library_button,
+                            self.music_button, self.speech_button, self.export_button,
+                            self.check_button, self.setup_button, self.files, self.open_button, gap=6))
         self.hero = Banner()
         main.addWidget(self.hero)
         self.stack = QStackedWidget()
         main.addWidget(self.stack, 1)
         blank, inside = paper(30)
         inside.addStretch()
-        for item in [label("PDF    →    MP3   +   M4B", "Tag"), label("Drop your PDF here", "Large"),
-                     label("We’ll find the chapters and prepare a script you can edit."),
+        for item in [label("PDF    →    MP3   +   M4B   +   BALANCED MUSIC", "Tag"),
+                     label("Drop your PDF here", "Large"),
+                     label("We’ll find the chapters, prepare an editable script, and optionally add auto-balanced local music."),
                      button("Choose a PDF", self.choose, "Primary")]:
             inside.addWidget(item, 0, Qt.AlignCenter)
-        inside.addSpacing(18)
-        inside.addWidget(label("Selectable text required   ·   Your original file stays untouched"), 0, Qt.AlignCenter)
-        self.recent = read(DATA / "recent.json", {})
-        if self.recent.get("key") and (project(self.recent["key"]) / f"book-v{VERSION}.json").exists():
-            inside.addSpacing(32)
-            inside.addWidget(label("CONTINUE EDITING", "Tag"), 0, Qt.AlignCenter)
-            resume = button(self.recent["title"][:65].replace("&", "&&"),
-                            lambda: self.loaded(self.recent["key"]), "Quiet")
-            inside.addWidget(resume, 0, Qt.AlignCenter)
+        inside.addSpacing(14)
+        inside.addWidget(label("Selectable text required   ·   100% offline local AI   ·   Original PDF stays untouched"), 0, Qt.AlignCenter)
+        self.recent_box = QWidget()
+        self.recent_layout = QVBoxLayout(self.recent_box)
+        self.recent_layout.setContentsMargins(0, 24, 0, 0)
+        self.recent_layout.setSpacing(7)
+        inside.addWidget(self.recent_box, 0, Qt.AlignCenter)
         inside.addStretch()
         self.stack.addWidget(blank)
+        self.recent = read(DATA / "recent.json", {})
+        self.refresh_library()
         editor = QWidget()
         content = QHBoxLayout(editor)
         content.setContentsMargins(0, 0, 0, 0)
@@ -148,18 +163,24 @@ class Studio(QMainWindow):
         self.dock, dock = paper(12)
         self.voice = QComboBox()
         self.voice.setAccessibleName("Narrator")
-        for key, title in speaker.voices().items():
-            self.voice.addItem(title, key)
+        self.reload_voices()
         self.voice.currentIndexChanged.connect(self.voice_changed)
         self.preview = button("▶   Preview", self.play, "Quiet")
+        self.preview_with_music = QCheckBox("With music")
+        self.preview_with_music.setAccessibleName("Preview passage balanced with background music")
+        self.preview_with_music.setToolTip("Hear the selected passage automatically balanced with your background music.")
+        self.preview_with_music.hide()
         self.retake = button("New take", self.new_take)
         self.previous = button("Previous take", self.old_take)
+        self.music_badge = button("♪  Music off", self.music_settings, "Quiet")
+        self.music_badge.setToolTip("Configure automatic local background music and audio balancing (Ctrl+M).")
         self.create = button("Create audiobook", self.export, "Primary")
-        dock.addLayout(line(label("  NARRATOR", "Tag"), self.voice, self.preview, self.retake,
-                            self.previous, None, self.create))
+        dock.addLayout(line(label("  NARRATOR", "Tag"), self.voice, self.preview,
+                            self.preview_with_music, self.retake, self.previous,
+                            None, self.music_badge, self.create))
         main.addWidget(self.dock)
         self.dock.hide()
-        self.status = label(f"Private project data   /   {DATA}")
+        self.status = label(f"Private project data   /   {DATA}   ·   Press F1 for shortcuts")
         self.status.setWordWrap(True)
         self.bar = QProgressBar()
         self.bar.setFixedHeight(6)
@@ -180,6 +201,107 @@ class Studio(QMainWindow):
         self.gpu_ready(False)
         main.addWidget(self.bar)
         main.addLayout(line((self.status, 1), self.gpu_state, self.release_gpu, self.stop))
+        self._bind_shortcuts()
+
+    def _bind_shortcuts(self):
+        for seq, handler in (
+            ("Ctrl+O", lambda: self.choose() if self.open_button.isEnabled() else None),
+            ("Ctrl+S", lambda: self.commit_edit() if self.apply_text.isEnabled() else None),
+            ("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll()) if self.book else None),
+            ("Ctrl+M", lambda: self.music_settings() if self.book and self.music_button.isEnabled() else None),
+            ("Ctrl+E", lambda: self.export_settings() if self.book and self.export_button.isEnabled() else None),
+            ("Ctrl+P", lambda: self.pronunciations() if self.book and self.terms_button.isEnabled() else None),
+            ("Ctrl+Return", lambda: self.export() if self.book and self.create.isEnabled() and not self.busy else None),
+            ("F1", self.show_shortcuts),
+        ):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(handler)
+
+    def show_shortcuts(self):
+        QMessageBox.information(
+            self, "Keyboard shortcuts",
+            "Ctrl+O   Open a PDF\n"
+            "Ctrl+S   Save current passage edit\n"
+            "Ctrl+F   Find within current chapter\n"
+            "Ctrl+M   Background music & audio balancing\n"
+            "Ctrl+P   Pronunciations\n"
+            "Ctrl+E   Book metadata & export options\n"
+            "Ctrl+Enter   Create audiobook\n"
+            "F1   Show this shortcut list",
+        )
+
+    def reload_voices(self):
+        previous = self.voice.currentData()
+        self.voice.blockSignals(True)
+        self.voice.clear()
+        for key, title in speaker.voices().items():
+            self.voice.addItem(title, key)
+        if previous:
+            idx = self.voice.findData(previous)
+            if idx >= 0:
+                self.voice.setCurrentIndex(idx)
+        self.voice.blockSignals(False)
+
+    def _recent_entries(self):
+        data = read(DATA / "recent.json", {})
+        entries = list(data.get("history", []))
+        if not entries and data.get("key"):
+            entries = [dict(key=data["key"], title=data.get("title", "Untitled book"))]
+        valid = []
+        seen = set()
+        for item in entries:
+            key = item.get("key")
+            if key and key not in seen and len(key) == 64:
+                try:
+                    if (project(key) / f"book-v{VERSION}.json").exists():
+                        valid.append(item)
+                        seen.add(key)
+                except StudioError:
+                    pass
+        return valid[:6]
+
+    def _record_recent(self, key, title, pages):
+        history = [e for e in self._recent_entries() if e.get("key") != key]
+        history.insert(0, dict(key=key, title=title, pages=pages))
+        payload = dict(key=key, title=title, history=history[:8])
+        write(DATA / "recent.json", payload)
+        self.recent = payload
+
+    def refresh_library(self):
+        while self.recent_layout.count():
+            item = self.recent_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        entries = self._recent_entries()
+        if not entries:
+            self.recent_box.hide()
+            return
+        self.recent_box.show()
+        self.recent_layout.addWidget(label("CONTINUE EDITING", "Tag"), 0, Qt.AlignCenter)
+        for item in entries:
+            pages = f"   ·   {item['pages']:,} pp" if item.get("pages") else ""
+            caption = item["title"][:58].replace("&", "&&") + pages
+            btn = button(caption, lambda _=False, k=item["key"]: self.loaded(k), "Quiet")
+            btn.setMinimumWidth(340)
+            self.recent_layout.addWidget(btn, 0, Qt.AlignCenter)
+
+    def show_library(self):
+        if self.busy:
+            return
+        if self.apply_text.isEnabled():
+            self.message("Save or reset this passage before returning to the library.", True)
+            return
+        self.silence()
+        self.save()
+        self.refresh_library()
+        self.stack.setCurrentIndex(0)
+        self.dock.hide()
+        for w in (self.library_button, self.music_button, self.export_button,
+                  self.speech_button, self.check_button):
+            w.hide()
+        self.hero.describe("LOCAL AUDIOBOOK STUDIO", "Bring a book to life.",
+                           "From PDF to chaptered audio with auto-balanced local music.", "", "")
+        self.message("Choose a recent book or drop a new PDF onto the window.")
 
     def plan_card(self):
         card, layout = paper()
@@ -309,13 +431,17 @@ class Studio(QMainWindow):
         if ready:
             self.output = max(ready, key=lambda f: f.stat().st_mtime_ns).parent
         self.files.setEnabled(True)
-        write(DATA / "recent.json", dict(key=key, title=self.book["title"]))
+        self._record_recent(key, self.book["title"], self.book["pages"])
         self.search.clear()
         self.view.setCurrentIndex(0)
         self.stack.setCurrentIndex(1)
         self.dock.show()
+        self.library_button.show()
+        self.music_button.show()
+        self.export_button.show()
         self.speech_button.show()
         self.update_check_button()
+        self.update_music_ui()
         self.list.blockSignals(True)
         self.list.clear()
         chosen = set(self.prefs["chapters"])
@@ -385,6 +511,72 @@ class Studio(QMainWindow):
 
     def toggle_filters(self):
         self.filters.open()
+
+    def update_music_ui(self):
+        if not self.book or self.prefs is None:
+            return
+        cfg = music.defaults(self.prefs)
+        if cfg["enabled"]:
+            spec = music.resolve_spec(self.book, self.prefs)
+            short_mood = "Auto" if cfg["mood"] == "auto" else spec["mood_title"]
+            self.music_button.setText(f"Music  ·  {short_mood}")
+            self.music_badge.setText(f"♪  {spec['mood_title']} · {cfg['balance']}")
+            self.preview_with_music.show()
+        else:
+            self.music_button.setText("Background music")
+            self.music_badge.setText("♪  Music off")
+            self.preview_with_music.hide()
+            self.preview_with_music.setChecked(False)
+
+    def music_settings(self):
+        if not self.book:
+            return
+        from music_ui import MusicDialog
+        self.silence()
+        dialog = MusicDialog(self)
+        self.music_dialog = dialog
+        accepted = dialog.exec() == QDialog.Accepted
+        self.music_dialog = None
+        if accepted and dialog.changes is not None:
+            self.prefs.update(dialog.changes)
+            self.save()
+            self.update_music_ui()
+            cfg = music.defaults(self.prefs)
+            if cfg["enabled"]:
+                spec = music.resolve_spec(self.book, self.prefs)
+                self.preview_with_music.setChecked(True)
+                self.message(
+                    f"Background music enabled ({spec['mood_title']} · {cfg['balance']}). "
+                    "Existing narrator recordings will be reused on export."
+                )
+            else:
+                self.message("Background music turned off for this book.")
+        dialog.deleteLater()
+
+    def export_settings(self):
+        if not self.book:
+            return
+        from export_ui import ExportOptionsDialog
+        dialog = ExportOptionsDialog(self)
+        if dialog.exec() == QDialog.Accepted and dialog.changes is not None:
+            self.prefs.update(dialog.changes)
+            self.save()
+            self.message("Book metadata and export options saved. Choose Create audiobook to apply.")
+        dialog.deleteLater()
+
+    def setup_local_ai(self):
+        from setup_ui import SetupDialog
+        dialog = SetupDialog(self)
+        dialog.exec()
+        if dialog.updated_runtime:
+            self.worker.release()
+            self.reload_voices()
+            if self.book:
+                self.update_medical()
+                self.update_check_button()
+                self.update_music_ui()
+            self.message("Local AI configuration refreshed.")
+        dialog.deleteLater()
 
     def speech_settings(self):
         chapter = self.book["chapters"][self.list.currentRow()]
@@ -596,6 +788,10 @@ class Studio(QMainWindow):
         changed = bool(row and self.edit.toPlainText() != wording(row, self.prefs))
         self.apply_text.setEnabled(changed)
         self.open_button.setEnabled(not changed and not self.busy)
+        self.library_button.setEnabled(not changed and not self.busy)
+        self.music_button.setEnabled(not changed and not self.busy)
+        self.export_button.setEnabled(not changed and not self.busy)
+        self.setup_button.setEnabled(not changed and not self.busy)
         self.speech_button.setEnabled(not changed and not self.busy)
         self.terms_button.setEnabled(not changed)
         self.update_check_button()
@@ -605,6 +801,7 @@ class Studio(QMainWindow):
         can_play = bool(row and wording(row, self.prefs) and self.voice.currentData() and not changed)
         rev = self.prefs["takes"].get(row["id"], 0) if row else 0
         self.preview.setEnabled(can_play)
+        self.preview_with_music.setEnabled(can_play)
         self.retake.setEnabled(can_play)
         self.previous.setEnabled(can_play and rev > 0)
         if changed:
@@ -680,7 +877,7 @@ class Studio(QMainWindow):
         if self.player.isActive():
             self.silence()
         elif self.current:
-            self.render(self.current["id"])
+            self.render(self.current["id"], mix_music=self.preview_with_music.isVisible() and self.preview_with_music.isChecked())
 
     def new_take(self):
         key = self.current["id"]
@@ -701,9 +898,12 @@ class Studio(QMainWindow):
             return
         self.render(None)
 
-    def render(self, only):
+    def render(self, only, mix_music=False):
         self.save()
-        self.start(dict(action="render", key=self.key, prefs=self.prefs, voice=self.voice.currentData(), only=only))
+        job = dict(action="render", key=self.key, prefs=self.prefs, voice=self.voice.currentData(), only=only)
+        if mix_music:
+            job["mix_music"] = True
+        self.start(job)
 
     def reveal(self):
         folder = safe(self.output if self.output.exists() else self.root)
@@ -723,6 +923,8 @@ class Studio(QMainWindow):
                 if not setup:
                     raise StudioError("The local Whisper worker is no longer available.")
                 program = setup[0]
+            elif job["action"] == "music_bed":
+                program = speaker.executable("")
             else:
                 program = speaker.executable(job.get("voice", ""))
         except (OSError, StudioError) as exc:
@@ -731,9 +933,9 @@ class Studio(QMainWindow):
         self.busy = job
         self.result = self.failure = None
         self.stopping = False
-        self.open_button.setEnabled(False)
-        self.speech_button.setEnabled(False)
-        self.check_button.setEnabled(False)
+        for btn in (self.open_button, self.library_button, self.music_button,
+                    self.export_button, self.setup_button, self.speech_button, self.check_button):
+            btn.setEnabled(False)
         self.stack.setEnabled(False)
         self.dock.setEnabled(False)
         self.bar.show()
@@ -741,6 +943,7 @@ class Studio(QMainWindow):
         self.stop.setEnabled(True)
         self.stop.show()
         self.message({"scan": "Opening PDF…", "verify": "Preparing the audio check…",
+                      "music_bed": "Preparing local background music…",
                       "render": "Preparing the narrator…"}[job["action"]])
         self.worker.start(program, job, key)
 
@@ -748,6 +951,8 @@ class Studio(QMainWindow):
         self.message(text)
         if self.pron_dialog:
             self.pron_dialog.status.setText(text)
+        if self.music_dialog:
+            self.music_dialog.status.setText(text)
         self.bar.setRange(0, total)
         self.bar.setValue(done)
 
@@ -775,46 +980,61 @@ class Studio(QMainWindow):
         job, self.busy = self.busy, None
         self.stack.setEnabled(True)
         self.dock.setEnabled(True)
-        self.open_button.setEnabled(True)
-        self.speech_button.setEnabled(True)
+        for btn in (self.open_button, self.library_button, self.music_button,
+                    self.export_button, self.setup_button, self.speech_button):
+            btn.setEnabled(True)
         self.update_check_button()
         self.bar.hide()
         self.stop.hide()
         if self.stopping and not self.result:
             if job["action"] == "verify":
                 self.message("Audio check stopped. Choose the same check to resume with saved results.")
+            elif job["action"] == "music_bed":
+                self.message("Background music generation stopped.")
             else:
                 self.message("Stopped. Finished recordings are saved for your next run.")
         elif not self.result:
             self.message(self.failure or "The worker closed unexpectedly. Your completed recordings are safe.", True)
         elif job["action"] == "scan":
             self.loaded(self.result["key"])
+        elif job["action"] == "music_bed":
+            mood = self.result.get("mood_title", "Background")
+            src = "cached" if self.result.get("cached") else self.result.get("engine", "local")
+            self.message(f"Playing {mood} background track ({src} · {self.result.get('seconds', 0):.0f}s seamless loop).")
         elif job["action"] == "verify":
             self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
                          f"{self.result['flagged']:,} recordings flagged. "
                          f"Reused {self.result['reused']:,} transcriptions.")
             self.show_check()
         elif job.get("only"):
-            try:
-                path = self.result["path"]
-                with wave.open(path, "rb") as wav:
-                    ms = round(1000 * wav.getnframes() / wav.getframerate())
-                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-                self.player.start(ms + 100)
-                self.preview.setText("Stop audio")
-                if job["voice"].startswith("qwen:"):
-                    self.message(f"Playing this passage  ·  {self.result['performance']}")
-                else:
-                    self.message("Playing this passage. Windows voices may sound identical on repeated takes.")
-            except (RuntimeError, OSError):
-                self.message("Audio was saved but playback failed. Check your audio device.", True)
+            if self.music_dialog and job.get("mix_music"):
+                self.message(f"Playing balanced narration + music  ·  {self.result['performance']}")
+            else:
+                try:
+                    path = self.result["path"]
+                    with wave.open(path, "rb") as wav:
+                        ms = round(1000 * wav.getnframes() / wav.getframerate())
+                    winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+                    self.player.start(ms + 100)
+                    self.preview.setText("Stop audio")
+                    if job.get("mix_music"):
+                        self.message(f"Playing balanced narration + music  ·  {self.result['performance']}")
+                    elif job["voice"].startswith("qwen:"):
+                        self.message(f"Playing this passage  ·  {self.result['performance']}")
+                    else:
+                        self.message("Playing this passage. Windows voices may sound identical on repeated takes.")
+                except (RuntimeError, OSError):
+                    self.message("Audio was saved but playback failed. Check your audio device.", True)
         else:
             self.output = Path(self.result["path"]).parent
             self.update_check_button()
-            self.message(f"M4B and MP3 ready. Reused {self.result['reused']:,} recordings. "
+            extra = f" Copied to {self.result['copied_to']}." if self.result.get("copied_to") else ""
+            self.message(f"M4B and MP3 ready. Reused {self.result['reused']:,} recordings.{extra} "
                          f"Choose Show files.  ·  {self.result['performance']}")
         if self.pron_dialog and "trial" in job:
             self.pron_dialog.complete(self.status.text())
+        if self.music_dialog and (job["action"] == "music_bed" or job.get("mix_music")):
+            self.music_dialog.complete(self.result, self.status.text())
 
     def closeEvent(self, event):
         if self.busy:

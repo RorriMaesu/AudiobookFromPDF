@@ -73,7 +73,8 @@ def targets(root, book, edition, full=False):
     work = plan.get("work")
     if work is None:
         work = audio.compile_work(book, prefs, speaker.identity(voice), legacy=True)
-    expected_key = audio.signature("edition-2", work, voice, prefs.get("pace", "Natural"))[:12]
+    expected_key = plan.get("edition_key") or audio.signature(
+        "edition-2", work, voice, prefs.get("pace", "Natural"))[:12]
     mismatch = "The saved audio and narration plan differ. Create a fresh export before checking."
     if expected_key != edition or len(work) != len(index):
         raise StudioError(mismatch)
@@ -82,12 +83,14 @@ def targets(root, book, edition, full=False):
         if (len(queue) != len(record["timeline"]) or record["chapter"] != chapter
                 or Path(record["file"]).name != record["file"] or not record["file"].endswith(".mp3")):
             raise StudioError(mismatch)
+        intro = record.get("intro_frames", 0) / record["rate"]
+        outro = record.get("outro_frames", 0) / record["rate"]
         for (take, text, pages, ids, _), t in zip(queue, record["timeline"]):
             if take != t["take"]:
                 raise StudioError(mismatch)
             items.append(dict(chapter=chapter, pages=pages, ids=ids, file=record["file"],
                               start=t["start"]/record["rate"], duration=t["frames"]/record["rate"],
-                              expected=text))
+                              intro=intro, outro=outro, expected=text))
     return folder, items if full else choose(items), len(items)
 
 

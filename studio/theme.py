@@ -2,7 +2,7 @@
 import math
 
 from PySide6.QtCore import Qt, QPointF, QRectF
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QFont
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QFont, QPixmap
 from PySide6.QtWidgets import QWidget
 
 STYLE = """
@@ -46,7 +46,46 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transpa
 QCheckBox { spacing:7px; }
 QCheckBox::indicator {width:15px; height:15px; border:1px solid #899bbd; border-radius:4px; background:white;}
 QCheckBox::indicator:checked {background:#6047db; border:1px solid #6047db;}
+QSlider::groove:horizontal { height:6px; background:#dfe5f2; border-radius:3px; }
+QSlider::sub-page:horizontal { background:#6047db; border-radius:3px; }
+QSlider::handle:horizontal { background:#6047db; width:16px; height:16px; margin:-5px 0; border-radius:8px; }
+QSlider::handle:horizontal:hover { background:#4930c1; }
 """
+
+
+def app_icon():
+    """Paint a crisp multi-resolution studio icon locally without external binary assets."""
+    icon = QIcon()
+    for size in (32, 64, 128):
+        pix = QPixmap(size, size)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        margin = size * 0.06
+        rect = QRectF(margin, margin, size - 2 * margin, size - 2 * margin)
+        path = QPainterPath()
+        path.addRoundedRect(rect, size * 0.24, size * 0.24)
+        grad = QLinearGradient(0, 0, size, size)
+        grad.setColorAt(0.0, QColor("#182544"))
+        grad.setColorAt(0.55, QColor("#4934bd"))
+        grad.setColorAt(1.0, QColor("#735cf0"))
+        p.fillPath(path, grad)
+        bars = (0.28, 0.54, 0.78, 0.44, 0.68, 0.34)
+        bar_w = size * 0.075
+        gap = size * 0.055
+        total_w = len(bars) * bar_w + (len(bars) - 1) * gap
+        x0 = (size - total_w) / 2.0
+        for idx, frac in enumerate(bars):
+            bh = size * 0.56 * frac
+            bx = x0 + idx * (bar_w + gap)
+            by = (size - bh) / 2.0
+            color = QColor("#8ef5df") if idx in (2, 4) else QColor("#ffffff")
+            p.setBrush(color)
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(QRectF(bx, by, bar_w, bh), bar_w / 2, bar_w / 2)
+        p.end()
+        icon.addPixmap(pix)
+    return icon
 
 
 class Banner(QWidget):
