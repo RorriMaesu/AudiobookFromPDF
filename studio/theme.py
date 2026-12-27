@@ -1,0 +1,113 @@
+"""Light studio theme. All illustrations are painted locally at the current DPI."""
+import math
+
+from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QFont
+from PySide6.QtWidgets import QWidget
+
+STYLE = """
+QWidget {color:#142540; font: 14px "Segoe UI"; }
+QMainWindow, QWidget#Shell, QDialog {background:#f2f5fb;}
+QFrame#Paper { background:white; border:1px solid #dce3f1; border-radius:16px; }
+QLabel { background:transparent; }
+QLabel#Logo {font-size:20px; font-weight:700; letter-spacing:-0.8px;}
+QLabel#Title { font-size:18px; font-weight:700; }
+QLabel#Large {font-size:25px; font-weight:700; }
+QLabel#Hint { color:#526582; font-size:13px; }
+QLabel#Tag { color:#604ad9; font-size:12px; font-weight:700; letter-spacing:1px; }
+QLabel#Mint { color:#087461; font-size:13px; font-weight:600; }
+QLabel#Error { color:#b5334e; font-weight:600; }
+QPushButton, QComboBox, QSpinBox { background:white; border:1px solid #d7dfee;
+    padding:7px 13px; border-radius:8px; font-weight:600; min-height:20px; }
+QPushButton:hover, QComboBox:hover {background:#efefff; border-color:#ab9ff4;}
+QPushButton#Primary, QPushButton:checked {background:#6047db; color:white; border-color:#6047db; }
+QPushButton#Primary:hover, QPushButton:checked:hover {background:#4930c1;}
+QPushButton#Quiet { background:#f1efff; color:#4a37be; border-color:transparent; }
+QPushButton#Quiet:hover {background:#e6e2ff;}
+QPushButton:disabled, QPushButton#Primary:disabled, QPushButton#Quiet:disabled {color:#8793ae; background:#eef1f7; border-color:#e6eaf4;}
+QComboBox {padding-right:23px;}
+QComboBox QAbstractItemView { background:white; selection-background-color:#6047db; selection-color:white; }
+QSpinBox {padding:4px; min-width:62px;}
+QListView {background:white; border:none; outline:none; padding:0; }
+QListView::item {color:#314561; padding:8px 6px; border-radius:7px;}
+QListView::item:hover {background:#f3f6fc;}
+QListView::item:selected {background:#eeecff; color:#4633bc;}
+QListView::indicator {width:17px; height:17px; }
+QPlainTextEdit, QLineEdit {background:#f8f9fd; border:1px solid #dfe4f1; border-radius:8px; padding:6px;}
+QPlainTextEdit {font-size:15px;}
+QPushButton:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus, QLineEdit:focus {border:1px solid #7051f4;}
+QProgressBar {background:#e4e8f3; border:none; border-radius:3px;}
+QProgressBar::chunk {background:#6954e5; border-radius:3px;}
+QToolTip { background:#182441; color:white; padding:5px; border:0; }
+QScrollBar:vertical { background:#f4f6fb; width:9px; border-radius:4px; }
+QScrollBar::handle:vertical { background:#bbc5dc; border-radius:4px; min-height:24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
+QCheckBox { spacing:7px; }
+QCheckBox::indicator {width:15px; height:15px; border:1px solid #899bbd; border-radius:4px; background:white;}
+QCheckBox::indicator:checked {background:#6047db; border:1px solid #6047db;}
+"""
+
+
+class Banner(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(113)
+        self.setMaximumHeight(140)
+        self.describe("LOCAL AUDIOBOOK STUDIO", "Bring a book to life.",
+                      "From PDF to chaptered audio, entirely on your computer.", "", "")
+
+    def describe(self, tag, title, subtitle, length, detail):
+        self.lines = tag, title, subtitle, length, detail
+        self.setAccessibleName(" ".join(self.lines))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), 17, 17)
+        gradient = QLinearGradient(0, 0, w, h)
+        for pos, color in [(0, "#121f38"), (.54, "#242550"), (1, "#463790")]:
+            gradient.setColorAt(pos, QColor(color))
+        p.fillPath(path, gradient)
+        p.setClipPath(path)
+        for i in range(40):
+            curve = QPainterPath()
+            tint = QColor.fromHslF(.69 - i * .002, .91, .77, .40)
+            p.setPen(QPen(tint, 1))
+            for n in range(0, 540, 3):
+                a = (n - 248) / 117
+                y = (h * .52 + math.exp(-a*a) * h *
+                     (.31 * math.sin(a * 2.8 + .07 * i) + (i - 20) * .008))
+                point = QPointF(w - 682 + n, y)
+                if n == 0:
+                    curve.moveTo(point)
+                else:
+                    curve.lineTo(point)
+            p.drawPath(curve)
+        shadow = QLinearGradient(0, 0, w, 0)
+        for pos, shade in [(0, "#121f38"), (.38, "#202449"), (.62, "#00202449"),
+                           (.81, "#00463790"), (1, "#443789")]:
+            shadow.setColorAt(pos, QColor(shade))
+        p.fillPath(path, shadow)
+
+        def line(text, x, y, width, size, color, bold=False, right=False):
+            font = QFont("Segoe UI")
+            font.setPixelSize(size)
+            font.setBold(bold)
+            p.setFont(font)
+            p.setPen(QColor(color))
+            align = Qt.AlignRight if right else Qt.AlignLeft
+            p.drawText(x, int(y) - 17, int(width), 34, align | Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(text, Qt.ElideRight, int(width)))
+        tag, name, subtitle, length, detail = self.lines
+        line(tag, 26, h/2 - 33, w-300, 12, "#bdb6ff", True)
+        line(name, 25, h/2 - 1, w-310, 27, "#ffffff", True)
+        line(subtitle, 26, h/2 + 32, w-274, 14, "#e0e5ff")
+        if length:
+            line("ESTIMATED AUDIO", w-242, h/2-33, 215, 12, "#dad7ff", True, True)
+            line(length, w-242, h/2-1, 215, 26, "white", True, True)
+            line(detail, w-242, h/2+32, 215, 13, "#96f4df", True, True)
+        p.end()

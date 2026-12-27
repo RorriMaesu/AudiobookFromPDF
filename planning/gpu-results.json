@@ -1,0 +1,177 @@
+{
+  "summary": {
+    "byte_identical": true,
+    "clips": 8,
+    "audio_seconds": 64.633,
+    "standard_seconds": 112.552,
+    "accelerated_seconds": 24.686,
+    "speedup": 4.559,
+    "real_time_factor": 0.3819
+  },
+  "runs": [
+    {
+      "voice": "Mira",
+      "mode": "standard",
+      "gpu": "NVIDIA GeForce RTX 5060 Ti",
+      "python": "3.13.14",
+      "torch": "2.13.0+cu130",
+      "transformers": "5.15.1",
+      "startup_seconds": 9.8628,
+      "peak_reserved_mib": 5504,
+      "peak_allocated_mib": 4702,
+      "samples": [
+        {
+          "clip": 0,
+          "seed": 4681,
+          "audio_seconds": 3.83283,
+          "render_seconds": 6.61697,
+          "sha256": "c95240e9bb4064bb6c2434973fbad0c2760156ca111f518a0b91eaa2f17bf792"
+        },
+        {
+          "clip": 1,
+          "seed": 4682,
+          "audio_seconds": 7.10946,
+          "render_seconds": 12.39821,
+          "sha256": "60c2392b5f38d871048fa8bd541459a19ec333a8bbece3d841452a6832348666"
+        },
+        {
+          "clip": 2,
+          "seed": 4683,
+          "audio_seconds": 8.30858,
+          "render_seconds": 13.38559,
+          "sha256": "6c158bd2736e85ccabcfc3e8ed902b7fc115e68feb2eed55737630e11586f2b4"
+        },
+        {
+          "clip": 3,
+          "seed": 4684,
+          "audio_seconds": 13.026,
+          "render_seconds": 21.41526,
+          "sha256": "9f23447e5606cede9b97ac1a57c637c70e9847e14e035865019b2c43fcbdea51"
+        }
+      ]
+    },
+    {
+      "voice": "Mira",
+      "mode": "accelerated",
+      "gpu": "NVIDIA GeForce RTX 5060 Ti",
+      "python": "3.13.14",
+      "torch": "2.13.0+cu130",
+      "transformers": "5.15.1",
+      "startup_seconds": 10.3445,
+      "peak_reserved_mib": 5652,
+      "peak_allocated_mib": 4735,
+      "samples": [
+        {
+          "clip": 0,
+          "seed": 4681,
+          "audio_seconds": 3.83283,
+          "render_seconds": 1.54288,
+          "sha256": "c95240e9bb4064bb6c2434973fbad0c2760156ca111f518a0b91eaa2f17bf792"
+        },
+        {
+          "clip": 1,
+          "seed": 4682,
+          "audio_seconds": 7.10946,
+          "render_seconds": 2.75908,
+          "sha256": "60c2392b5f38d871048fa8bd541459a19ec333a8bbece3d841452a6832348666"
+        },
+        {
+          "clip": 2,
+          "seed": 4683,
+          "audio_seconds": 8.30858,
+          "render_seconds": 3.17301,
+          "sha256": "6c158bd2736e85ccabcfc3e8ed902b7fc115e68feb2eed55737630e11586f2b4"
+        },
+        {
+          "clip": 3,
+          "seed": 4684,
+          "audio_seconds": 13.026,
+          "render_seconds": 4.85797,
+          "sha256": "9f23447e5606cede9b97ac1a57c637c70e9847e14e035865019b2c43fcbdea51"
+        }
+      ]
+    },
+    {
+      "voice": "Rowan",
+      "mode": "standard",
+      "gpu": "NVIDIA GeForce RTX 5060 Ti",
+      "python": "3.13.14",
+      "torch": "2.13.0+cu130",
+      "transformers": "5.15.1",
+      "startup_seconds": 9.4002,
+      "peak_reserved_mib": 5310,
+      "peak_allocated_mib": 4687,
+      "samples": [
+        {
+          "clip": 0,
+          "seed": 7700,
+          "audio_seconds": 2.71413,
+          "render_seconds": 4.42522,
+          "sha256": "7f2d8b7ceac83f83f81e2e751f2aab03f23d5e4950804cb2d34f9f1d9a6da55c"
+        },
+        {
+          "clip": 1,
+          "seed": 7701,
+          "audio_seconds": 8.38813,
+          "render_seconds": 16.09911,
+          "sha256": "6b87c637dce16620b30ada8f5053f66a0db6e612a428370e7a44de651807f8b4"
+        },
+        {
+          "clip": 2,
+          "seed": 7702,
+          "audio_seconds": 8.14829,
+          "render_seconds": 14.19093,
+          "sha256": "41c4317009e6d17a5048f42cee04e8689736b8180a0d7d9245313e687263edee"
+        },
+        {
+          "clip": 3,
+          "seed": 7703,
+          "audio_seconds": 13.10558,
+          "render_seconds": 24.02077,
+          "sha256": "b7d4c472830d4ce84e984963ef2eaa7e1811c3e0cbad6de856bb7c6cc9978b1d"
+        }
+      ]
+    },
+    {
+      "voice": "Rowan",
+      "mode": "accelerated",
+      "gpu": "NVIDIA GeForce RTX 5060 Ti",
+      "python": "3.13.14",
+      "torch": "2.13.0+cu130",
+      "transformers": "5.15.1",
+      "startup_seconds": 11.4172,
+      "peak_reserved_mib": 5458,
+      "peak_allocated_mib": 4720,
+      "samples": [
+        {
+          "clip": 0,
+          "seed": 7700,
+          "audio_seconds": 2.71413,
+          "render_seconds": 1.149,
+          "sha256": "7f2d8b7ceac83f83f81e2e751f2aab03f23d5e4950804cb2d34f9f1d9a6da55c"
+        },
+        {
+          "clip": 1,
+          "seed": 7701,
+          "audio_seconds": 8.38813,
+          "render_seconds": 3.18695,
+          "sha256": "6b87c637dce16620b30ada8f5053f66a0db6e612a428370e7a44de651807f8b4"
+        },
+        {
+          "clip": 2,
+          "seed": 7702,
+          "audio_seconds": 8.14829,
+          "render_seconds": 3.09384,
+          "sha256": "41c4317009e6d17a5048f42cee04e8689736b8180a0d7d9245313e687263edee"
+        },
+        {
+          "clip": 3,
+          "seed": 7703,
+          "audio_seconds": 13.10558,
+          "render_seconds": 4.92356,
+          "sha256": "b7d4c472830d4ce84e984963ef2eaa7e1811c3e0cbad6de856bb7c6cc9978b1d"
+        }
+      ]
+    }
+  ]
+}

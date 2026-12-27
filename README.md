@@ -4,19 +4,67 @@
 
 **Listen to the lesson. Skip the links. Keep the recap.**
 
-Windows desktop project &nbsp; · &nbsp; Local AI &nbsp; · &nbsp; Interactive prototype
+Windows desktop alpha &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; MP3 and chaptered M4B
 
-[Try the listening studio](prototype/Listening-Studio.html) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
+[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
 
 </div>
 
-![The reading plan shows which textbook sections are included and estimates listening time as choices change.](docs/screens/reading-plan.png)
+![Windows desktop alpha showing the script editor and chapter selection for an original demonstration PDF.](docs/screens/desktop.png)
 
-Imagine dropping a 1,347-page anatomy textbook into a Windows app and getting an audiobook you can actually follow on a long drive. No one spells out a web address. The explanations stay in the lesson. When a chapter ends, you hear the recap without sitting through a dictionary first.
+On page 50 of our anatomy textbook, the glossary ends halfway down the page. The chapter recap begins right underneath it. Skip that whole page and you miss the recap. Read it all and your drive turns into a dictionary recital.
 
-**Current status** · The offline prototype is ready to explore. It uses a measured OpenStax chapter map, two synthetic voices and four locally recorded takes. General PDF drop, native Windows rendering and full-book export are in development planning. No installer is offered yet.
+**Drive mode** uses bookmark positions and the printed headings to keep the lesson and recap together. You can inspect omissions, restore a passage, edit the spoken text or redo a take. In a real test, the app imported all 1,347 pages of OpenStax Anatomy and Physiology 2e and exported Chapter 19 as a 2 hr 26 min MP3 and M4B using Microsoft David.
 
-## Try the prototype
+## Make your first audiobook
+
+1. Use the [Windows setup guide](docs/11-Desktop.md) once. Open **Start-Studio.cmd** on a non-system drive.
+2. Drop a digital PDF into the window. Select a chapter and choose **Only this** to start small. You can also enter physical PDF page numbers.
+3. Choose a narrator and **Preview**. Look under **Skipped** to see which passages were left out.
+4. Select **Create audiobook**. Choose **Show files** when it finishes. The app retains completed recordings for future edits.
+
+This is a source build. It uses installed Windows voices or an optional locally configured Qwen3-TTS worker. Scans need OCR beforehand. Unfamiliar layouts and scientific notation still need review. There is no bundled installer yet.
+
+## Local narration on an RTX 5060 Ti
+
+**64.6 seconds of audio in 24.7 seconds.** The standard Qwen worker needed 112.6 seconds for the same eight passages. With the same seeds, every WAV matched byte for byte across Mira and Rowan. The comparison measures new recordings after warm-up and excludes loading and book assembly.
+
+Choose either Qwen voice. The studio checks GPU compatibility automatically and shows the rendering speed as it records. [See the measurements and repeat the test](docs/11-Desktop.md#gpu-acceleration).
+
+**Try another take in about two seconds.** In a desktop test, a five-second retake went from 13.8 to 2.1 seconds with Qwen already loaded. Switching from Mira to Rowan also took 2.1 seconds. The first preview still loads the model. The studio frees it after two idle minutes, or you can choose **Release GPU** at any time between jobs. [See the preview comparison](docs/11-Desktop.md#faster-previews).
+
+## What will the narrator say?
+
+**The narrator can learn from a glossary without reading it aloud.** When the studio recognizes an anatomy glossary, it switches on a small set of corrections tested with the selected voice. In our listening tests the Windows voices read *chyme* like *chime*. Mira already got it right, so she keeps the original spelling.
+
+![Pronunciations shows seven matches across three chapters, a highlighted example, and two listening buttons.](docs/screens/pronunciations.png)
+
+**Fix a term once for the whole book.** Open **Pronunciations → Review automatic** to compare two readings of the same sentence. Choose **Keep original** to skip a correction. For other terms, try an editable suggestion or type your own and select **Apply to book**. Your choices carry into later chapters.
+
+The guide grew from 18 to **225 terms**. On our OpenStax test book, the studio also built 220 phrase suggestions for Mira from the chapter glossaries. [See what runs automatically and how to undo it](docs/12-Pronunciations.md).
+
+If a chapter defines HR as heart rate, the speech engine can read “100 bpm” as “100 beats per minute” and expand HR in the same sentence. The original PDF stays intact. **Speech settings** shows the wording, lets you edit several rules together and adjusts pauses between recordings.
+
+![The speech settings panel shows how a short sentence with HR and bpm will sound.](docs/screens/speech.png)
+
+**Check audio** can sample up to eight recordings or compare every recording in the export against its script. Stop and resume a long check without transcribing the same audio twice. Filter by possible number changes, missing words or other differences. Play the passage, mark it reviewed or jump to the script. Whisper sometimes mishears medical terms, so you decide which takes to replace.
+
+## Review a recurring word once
+
+Whisper heard *oracle* in five recordings of *auricle* in this two-chapter demo. **Audio report → Recurring terms** puts the recordings side by side with the script. Listen to examples, mark matching differences reviewed together, or try a pronunciation and come back to the same sample. [See which findings stay separate](docs/11-Desktop.md#review-recurring-terms).
+
+![The studio highlights auricle in the script and oracle in the local transcript. Five recordings share that difference.](docs/screens/recurring-terms.png)
+
+<details>
+<summary><strong>See a local speech check on the demo PDF</strong></summary>
+
+![A real Whisper comparison of six short recordings from the demonstration document.](docs/screens/audio-report.png)
+
+</details>
+
+## Explore the earlier interactive design
+
+![The original browser prototype showing reading modes and a listening time estimate.](docs/screens/reading-plan.png)
 
 1. Download [Listening-Studio.html](prototype/Listening-Studio.html) using GitHub's raw-file download, or extract it from the repository ZIP. Open the saved file in a current desktop browser.
 2. Choose **Drive** to keep lesson prose and chapter reviews, **Study** to add definitions and questions, or **Recaps** for a shorter review session. Use the switches to customize any preset.
@@ -25,7 +73,7 @@ Imagine dropping a 1,347-page anatomy textbook into a Windows app and getting an
 
 The preview runs offline. It includes original speech examples and chapter metadata. The PDF, private reference recordings and AI models are excluded.
 
-## What we measured
+## What we measured in the original layout study
 
 | OpenStax Anatomy and Physiology 2e | Local result |
 | --- | ---: |
@@ -36,13 +84,13 @@ The preview runs offline. It includes original speech examples and chapter metad
 | Drive estimate at 150 words per minute | 50 hr 34 min |
 | Estimated listening saved against all chapter regions | **11 hr 25 min** |
 
-Those times come from extracted text. Tables, headings and pronunciation rules affect actual duration. The most revealing case was PDF page 50, where the glossary and the recap share a page. The reading plan switches at the heading instead of excluding the entire page.
+The study included some captions that the desktop app now mutes in Drive mode. Desktop estimates use the current script at 150 words per minute. Actual durations vary with the voice, punctuation and pauses.
 
 ## Choose a narrator by ear
 
 ![The narrator screen playing the second synthetic voice with take controls and a waveform of the selected recording.](docs/screens/narrators.png)
 
-These are actual screenshots of the working HTML prototype. Both narrators read the same original passage based on the subject of [heart anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-1-heart-anatomy). The synthetic voices were designed and rendered locally with Qwen3-TTS. No human voice was cloned for these examples.
+In the HTML prototype, both narrators read the same original passage based on the subject of [heart anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-1-heart-anatomy). The synthetic voices were designed and rendered locally with Qwen3-TTS. No human voice was cloned for these examples.
 
 <details>
 <summary><strong>See chapter selection</strong></summary>
@@ -51,14 +99,12 @@ These are actual screenshots of the working HTML prototype. Both narrators read 
 
 </details>
 
-## How the Windows application will work
+## What’s next
 
-- **Read the PDF locally.** Use bookmarks, positioned text, recurring headings and OCR on the pages that need it.
-- **Choose the spoken content.** Remove raw addresses. Treat ordinary definitions in the lesson differently from a list of terms at the end. Keep an undoable decision for each source span.
-- **Ask a small model only when needed.** A local classifier can label uncertain material. It has no file or browser tools and cannot rewrite the book.
-- **Generate in sections.** Keep a consistent narrator. Deliver the first finished chapter while the remaining queue runs. Restart from a checkpoint after an interruption.
-- **Fix a line in context.** Compare recordings with the surrounding sentences and update chapter times without regenerating unaffected audio.
-- **Export locally.** Plan for a chaptered M4B, ordered MP3 tracks, lossless masters and a private source map.
+- Test pronunciations, abbreviations and paragraph breaks over longer listening sessions.
+- Handle scanned pages and books with missing bookmarks. Evaluate a small local classifier for ambiguous sections.
+- Test recurring medical pronunciations and compare flagged passages across narrators.
+- Package an installer after a review of redistribution terms for each dependency and voice.
 
 ## Engineering notes
 
@@ -71,7 +117,7 @@ These are actual screenshots of the working HTML prototype. Both narrators read 
 | Textbooks | [Drive mode](docs/09-Textbook.md) · [Profile JSON](planning/drive-profile.json) · [Measured results](planning/local-results.json) |
 | Roadmap | [Original roadmap](docs/07-Delivery.md) · [Prioritized textbook milestone](docs/10-Local-AI.md#revised-implementation-order) · [Issue backlog](planning/backlog.csv) |
 
-The textbook milestone in documents 09 and 10 refines the original roadmap. Aim for one real chapter, verified exclusions and a playable correction before moving to larger models or optional ComfyUI workflows.
+The [desktop guide](docs/11-Desktop.md) describes the working PySide6 build. Earlier design documents describe the proposed long-term architecture.
 
 ## Contributing safely
 
@@ -79,6 +125,6 @@ Use original fixtures and licensed synthetic samples. Keep PDFs, reference voice
 
 ## Source and attribution
 
-Chapter names and structure are derived from OpenStax, [Anatomy and Physiology 2e](https://openstax.org/details/books/anatomy-and-physiology-2e). The custom cover, demonstration script, interface and estimates are project materials. This independent project is unaffiliated with OpenStax. The screenshots show the prototype build only.
+The HTML prototype uses chapter names and structure from OpenStax, [Anatomy and Physiology 2e](https://openstax.org/details/books/anatomy-and-physiology-2e). The desktop screenshot uses an original example document. This independent project is unaffiliated with OpenStax.
 
 Access for free at openstax.org. [Anatomy and Physiology 2e](https://openstax.org/books/anatomy-and-physiology-2e/pages/1-introduction), OpenStax, © 2026 Rice University. The adapted chapter map and textbook-derived portions are shared under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The adaptation groups sections for listening and adds word counts. The textbook PDF is excluded.

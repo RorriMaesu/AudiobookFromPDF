@@ -1,0 +1,831 @@
+"""Desktop window. The document and synthesis processes never run on the Qt event loop."""
+from pathlib import Path
+import wave
+import winsound
+
+from PySide6.QtCore import Qt, QTimer, QUrl, QAbstractListModel, QModelIndex
+from PySide6.QtGui import QDesktopServices, QColor, QTextDocument
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QFrame, QPushButton, QComboBox,
+    QSpinBox, QListWidget, QListWidgetItem, QListView, QPlainTextEdit, QStackedWidget,
+    QProgressBar, QFileDialog, QMessageBox, QCheckBox, QAbstractItemView, QLineEdit, QDialog,
+)
+
+from storage import ROOT, DATA, StudioError, project, read, write, safe
+from policy import PRESETS, KINDS, defaults, selection, wording, includes, speech
+from reader import VERSION, read_book
+from theme import Banner, STYLE
+from speech_options import SpeechOptions
+from worker import Worker
+import speaker
+import check_audio
+import medical
+
+
+def label(value, name="Hint"):
+    widget = QLabel(value)
+    widget.setTextFormat(Qt.PlainText)
+    widget.setObjectName(name)
+    return widget
+
+
+def button(value, handler, style=""):
+    btn = QPushButton(value)
+    btn.setObjectName(style)
+    btn.setCursor(Qt.PointingHandCursor)
+    btn.clicked.connect(handler)
+    return btn
+
+
+def line(*widgets, gap=8):
+    layout = QHBoxLayout()
+    layout.setSpacing(gap)
+    for w in widgets:
+        if w is None:
+            layout.addStretch()
+        elif isinstance(w, tuple):
+            layout.addWidget(*w)
+        else:
+            layout.addWidget(w)
+    return layout
+
+
+def paper(padding=17):
+    card = QFrame()
+    card.setObjectName("Paper")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(*([padding] * 4))
+    layout.setSpacing(10)
+    return card, layout
+
+
+class Passages(QAbstractListModel):
+    def __init__(self):
+        super().__init__()
+        self.items = []
+
+    def replace(self, items, prefs):
+        self.beginResetModel()
+        self.items = items
+        self.prefs = prefs
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self.items) if not parent.isValid() else 0
+
+    def data(self, index, role):
+        if not index.isValid():
+            return None
+        row = self.items[index.row()]
+        enabled = includes(row, self.prefs) and wording(row, self.prefs)
+        if role == Qt.ForegroundRole and not enabled:
+            return QColor("#78859b")
+        if role == Qt.DisplayRole:
+            name = KINDS[row["kind"]] if enabled else "Skipped"
+            text = wording(row, self.prefs) or " ".join(row["raw"].split())
+            return f"p. {row['page']}    {name}     {text[:190]}"
+        return None
+
+
+class Studio(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("AudiobookFromPDF   ·   Listening studio")
+        self.setStyleSheet(STYLE)
+        self.setAcceptDrops(True)
+        self.resize(1190, 845)
+        self.setMinimumSize(990, 690)
+        self.book = self.prefs = self.current = self.busy = self.output = None
+        self.pron_dialog = None
+        self.player = QTimer(self, singleShot=True)
+        self.player.timeout.connect(self.silence)
+        self.save_timer = QTimer(self, singleShot=True)
+        self.save_timer.timeout.connect(self.save)
+        shell = QWidget(objectName="Shell")
+        self.setCentralWidget(shell)
+        main = QVBoxLayout(shell)
+        main.setContentsMargins(23, 14, 23, 14)
+        main.setSpacing(12)
+        self.open_button = button("Open PDF", self.choose, "Quiet")
+        self.speech_button = button("Speech settings", self.speech_settings)
+        self.speech_button.hide()
+        self.check_button = button("Check audio", self.check_export)
+        self.check_button.hide()
+        self.files = button("Show files", self.reveal)
+        self.files.setEnabled(False)
+        main.addLayout(line(label("AudiobookFromPDF", "Logo"), label("  /  LISTENING STUDIO", "Tag"),
+                            None, label("●  Local processing   ", "Mint"), self.speech_button,
+                            self.check_button, self.files, self.open_button))
+        self.hero = Banner()
+        main.addWidget(self.hero)
+        self.stack = QStackedWidget()
+        main.addWidget(self.stack, 1)
+        blank, inside = paper(30)
+        inside.addStretch()
+        for item in [label("PDF    →    MP3   +   M4B", "Tag"), label("Drop your PDF here", "Large"),
+                     label("We’ll find the chapters and prepare a script you can edit."),
+                     button("Choose a PDF", self.choose, "Primary")]:
+            inside.addWidget(item, 0, Qt.AlignCenter)
+        inside.addSpacing(18)
+        inside.addWidget(label("Selectable text required   ·   Your original file stays untouched"), 0, Qt.AlignCenter)
+        self.recent = read(DATA / "recent.json", {})
+        if self.recent.get("key") and (project(self.recent["key"]) / f"book-v{VERSION}.json").exists():
+            inside.addSpacing(32)
+            inside.addWidget(label("CONTINUE EDITING", "Tag"), 0, Qt.AlignCenter)
+            resume = button(self.recent["title"][:65].replace("&", "&&"),
+                            lambda: self.loaded(self.recent["key"]), "Quiet")
+            inside.addWidget(resume, 0, Qt.AlignCenter)
+        inside.addStretch()
+        self.stack.addWidget(blank)
+        editor = QWidget()
+        content = QHBoxLayout(editor)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(14)
+        left, right = self.plan_card(), self.script_card()
+        content.addWidget(left, 4)
+        content.addWidget(right, 6)
+        self.stack.addWidget(editor)
+        self.dock, dock = paper(12)
+        self.voice = QComboBox()
+        self.voice.setAccessibleName("Narrator")
+        for key, title in speaker.voices().items():
+            self.voice.addItem(title, key)
+        self.voice.currentIndexChanged.connect(self.voice_changed)
+        self.preview = button("▶   Preview", self.play, "Quiet")
+        self.retake = button("New take", self.new_take)
+        self.previous = button("Previous take", self.old_take)
+        self.create = button("Create audiobook", self.export, "Primary")
+        dock.addLayout(line(label("  NARRATOR", "Tag"), self.voice, self.preview, self.retake,
+                            self.previous, None, self.create))
+        main.addWidget(self.dock)
+        self.dock.hide()
+        self.status = label(f"Private project data   /   {DATA}")
+        self.status.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setFixedHeight(6)
+        self.bar.setTextVisible(False)
+        self.bar.hide()
+        self.stop = button("Stop", self.cancel)
+        self.stop.hide()
+        self.worker = Worker(self)
+        self.worker.progress.connect(self.progress)
+        self.worker.completed.connect(self.completed)
+        self.worker.ready.connect(self.gpu_ready)
+        self.gpu_state = label("", "Mint")
+        self.gpu_state.setToolTip("Qwen stays loaded for faster previews. The countdown shows when it will unload.")
+        self.release_gpu = button("Release GPU", self.worker.release, "Quiet")
+        self.release_gpu.setToolTip("Unload Qwen now. Your recordings stay saved.")
+        self.countdown = QTimer(self)
+        self.countdown.timeout.connect(self.show_idle_time)
+        self.gpu_ready(False)
+        main.addWidget(self.bar)
+        main.addLayout(line((self.status, 1), self.gpu_state, self.release_gpu, self.stop))
+
+    def plan_card(self):
+        card, layout = paper()
+        self.presets = {}
+        for key in PRESETS:
+            b = button(key, lambda _, name=key: self.preset(name))
+            b.setCheckable(True)
+            self.presets[key] = b
+        layout.addLayout(line(label("Reading plan", "Title"), None, *self.presets.values(), gap=5))
+        self.help = label("Drive keeps lessons and recaps.")
+        self.help.setWordWrap(True)
+        layout.addWidget(self.help)
+        self.first, self.last = QSpinBox(), QSpinBox()
+        for field, name in ((self.first, "First PDF page"), (self.last, "Last PDF page")):
+            field.setAccessibleName(name)
+            field.setKeyboardTracking(False)
+            field.valueChanged.connect(self.pages_changed)
+        layout.addLayout(line(label("PDF pages"), self.first, label("to"), self.last, None,
+                              button("Reset", self.whole_range)))
+        self.more = button("Customize sections", self.toggle_filters, "Quiet")
+        self.filters = QDialog(self)
+        self.filters.setWindowTitle("Sections to narrate")
+        self.filters.setMinimumWidth(415)
+        filter_layout = QVBoxLayout(self.filters)
+        filter_layout.setContentsMargins(20, 18, 20, 18)
+        filter_layout.setSpacing(13)
+        filter_layout.addWidget(label("What should I read?", "Title"))
+        self.categories = {}
+        for name, title in KINDS.items():
+            box = QCheckBox(title)
+            box.toggled.connect(self.categories_changed)
+            self.categories[name] = box
+        options = list(self.categories.values())
+        for i in range(0, len(options), 2):
+            filter_layout.addLayout(line(*[(option, 1) for option in options[i:i+2]]))
+        layout.addWidget(self.more)
+        filter_layout.addWidget(label("Individual passage choices override these settings."))
+        filter_layout.addWidget(button("Done", self.filters.accept, "Primary"))
+        layout.addLayout(line(label("Chapters", "Title"), None, button("All", lambda: self.pick(True)),
+                              button("Only this", lambda: self.pick(False))))
+        self.list = QListWidget()
+        self.list.setAccessibleName("Select chapters for export")
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.itemChanged.connect(self.chapter_changed)
+        self.list.currentRowChanged.connect(self.refresh_rows)
+        layout.addWidget(self.list, 1)
+        self.scope = label("")
+        layout.addWidget(self.scope)
+        return card
+
+    def script_card(self):
+        card, layout = paper()
+        self.view = QComboBox()
+        self.view.setAccessibleName("Passage visibility")
+        self.view.addItems(["Narration", "Skipped", "All passages"])
+        self.view.currentIndexChanged.connect(self.refresh_rows)
+        self.search = QLineEdit()
+        self.search.setAccessibleName("Find within chapter")
+        self.search.setPlaceholderText("Find in chapter")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.refresh_rows)
+        layout.addLayout(line(label("Script", "Title"), (self.search, 1), self.view))
+        self.rows = QListView()
+        self.rows.setAccessibleName("Passages in highlighted chapter")
+        self.model = Passages()
+        self.rows.setModel(self.model)
+        self.rows.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.rows.setUniformItemSizes(True)
+        self.rows.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.rows.selectionModel().currentChanged.connect(self.switch_row)
+        layout.addWidget(self.rows, 3)
+        self.where = label("", "Tag")
+        self.toggle = button("Skip", self.toggle_row)
+        self.source = button("Original", self.show_source)
+        self.terms_button = button("Pronunciations", self.pronunciations, "Quiet")
+        self.terms_button.setToolTip("Select a term in the script or find recurring terms throughout the book.")
+        layout.addLayout(line(self.where, None, self.terms_button, self.source, self.toggle))
+        self.edit = QPlainTextEdit()
+        self.edit.setAccessibleName("Spoken text for selected passage")
+        self.edit.setAcceptDrops(False)
+        self.edit.setMinimumHeight(78)
+        self.edit.setPlaceholderText("Choose a passage to review the spoken text.")
+        self.edit.textChanged.connect(self.edited)
+        layout.addWidget(self.edit, 2)
+        self.apply_text = button("Save edit", self.commit_edit, "Quiet")
+        self.apply_text.setEnabled(False)
+        self.undo = button("Reset passage", self.reset_row)
+        self.note = label("Links are muted.")
+        layout.addLayout(line((self.note, 1), self.undo, self.apply_text))
+        return card
+
+    def message(self, text, error=False):
+        self.status.setObjectName("Error" if error else "Hint")
+        self.status.style().polish(self.status)
+        self.status.setText(text)
+
+    def choose(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open a local PDF", str(ROOT), "PDF books (*.pdf)")
+        if path:
+            self.open_pdf(path)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if (not self.busy and not self.apply_text.isEnabled() and len(urls) == 1 and urls[0].isLocalFile()
+                and urls[0].toLocalFile().lower().endswith(".pdf")):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if not self.busy:
+            self.open_pdf(event.mimeData().urls()[0].toLocalFile())
+            event.acceptProposedAction()
+
+    def open_pdf(self, path):
+        if not self.busy:
+            self.save()
+            self.start(dict(action="scan", pdf=str(Path(path).resolve())))
+
+    def loaded(self, key):
+        self.key = key
+        self.root = project(key)
+        self.book = read_book(self.root)
+        self.settings = self.root / f"settings-v{VERSION}.json"
+        self.prefs = read(self.settings, defaults(self.book))
+        self.glossary = medical.glossary(self.book)
+        self.output = self.root / "exports"
+        ready = list(self.output.glob("*/Book - *.m4b"))
+        if ready:
+            self.output = max(ready, key=lambda f: f.stat().st_mtime_ns).parent
+        self.files.setEnabled(True)
+        write(DATA / "recent.json", dict(key=key, title=self.book["title"]))
+        self.search.clear()
+        self.view.setCurrentIndex(0)
+        self.stack.setCurrentIndex(1)
+        self.dock.show()
+        self.speech_button.show()
+        self.update_check_button()
+        self.list.blockSignals(True)
+        self.list.clear()
+        chosen = set(self.prefs["chapters"])
+        for i, c in enumerate(self.book["chapters"]):
+            item = QListWidgetItem(c["title"])
+            item.setToolTip(f"{c['title']}   ·   starts on PDF page {c['rows'][0]['page']}")
+            item.setCheckState(Qt.Checked if i in chosen else Qt.Unchecked)
+            self.list.addItem(item)
+        self.list.blockSignals(False)
+        for field, k in ((self.first, "first"), (self.last, "last")):
+            field.blockSignals(True)
+            field.setRange(1, self.book["pages"])
+            field.setValue(self.prefs[k])
+            field.blockSignals(False)
+        self.voice.setCurrentIndex(max(0, self.voice.findData(self.prefs.get("voice", ""))))
+        self.update_medical()
+        self.sync_filters()
+        first = self.prefs.get("focus", next((i for i, _, _ in selection(self.book, self.prefs)), 0))
+        self.list.setCurrentRow(first)
+        self.refresh()
+        missing = self.book["missing"]
+        warnings = []
+        if missing:
+            warnings.append(f"{len(missing)} pages without body text, including blanks. No OCR.")
+            self.status.setToolTip("Pages without text: " + ", ".join(map(str, missing)))
+        else:
+            self.status.setToolTip("")
+        if self.book["metrics"].get("unconfirmed"):
+            warnings.append("Some section headings need review.")
+        self.message(" ".join(warnings) or "Ready. Check the script or start your audiobook.")
+
+    def save(self):
+        if self.book:
+            self.save_timer.stop()
+            self.prefs["voice"] = self.voice.currentData()
+            self.prefs["focus"] = self.list.currentRow()
+            try:
+                write(self.settings, self.prefs)
+            except OSError:
+                self.message("Settings could not be saved. Check space and write access.", True)
+
+    def sync_filters(self):
+        active = set(self.prefs["kinds"])
+        for k, check in self.categories.items():
+            check.blockSignals(True)
+            check.setChecked(k in active)
+            check.blockSignals(False)
+        for name, btn in self.presets.items():
+            btn.setChecked(active == set(PRESETS[name]))
+        self.presets["Recaps"].setEnabled(any(label in ("chapter review", "chapter summary", "summary")
+                                                  for _, _, label in self.book["boundaries"]))
+        if active == set(PRESETS["Drive"]):
+            tip = ("Lessons and recaps. Glossaries, activities and quizzes stay silent."
+                   if self.book["structured"] else "Keeps body text and recaps. Check the script for unmarked sections.")
+        elif active == set(PRESETS["Recaps"]):
+            tip = "Only the author’s chapter summaries."
+        elif active == set(KINDS):
+            tip = "All sections, including questions and key terms. Addresses stay silent."
+        else:
+            tip = "Custom selection. Addresses stay silent in every mode."
+        self.help.setText(tip)
+
+    def preset(self, name):
+        self.prefs["kinds"] = list(PRESETS[name])
+        self.sync_filters()
+        self.refresh()
+
+    def toggle_filters(self):
+        self.filters.open()
+
+    def speech_settings(self):
+        chapter = self.book["chapters"][self.list.currentRow()]
+        dialog = SpeechOptions(self, chapter, self.current, self.prefs, self.book["structured"])
+        if dialog.exec() == QDialog.Accepted:
+            if (not dialog.changes.get("keep_gpu", True) or
+                    dialog.changes.get("gpu_graphs", True) != self.prefs.get("gpu_graphs", True)):
+                self.worker.release()
+            self.prefs.update(dialog.changes)
+            self.update_medical()
+            self.save()
+            self.message("Speech settings saved. Preview a passage or export to hear the changes.")
+        dialog.deleteLater()
+
+    def pronunciations(self, _=False, *, term="", ids=(), samples=None):
+        from findings import load_review
+        from pronunciation_ui import PronunciationDialog
+        self.silence()
+        if not term:
+            selected = self.edit.textCursor().selectedText().strip()
+            term = selected if len(selected) <= 64 and "\u2029" not in selected else ""
+            ids = (self.current["id"],) if self.current else ()
+        if samples is None:
+            report = check_audio.report_path(self.output) if self.output else None
+            samples = load_review(self.output, report)[0] if report else ()
+        self.pron_dialog = dialog = PronunciationDialog(self, samples, term, ids)
+        accepted = dialog.exec() == QDialog.Accepted
+        self.pron_dialog = None
+        message = ""
+        if accepted and dialog.changes is not None:
+            self.save_timer.stop()
+            updated = {**self.prefs, **dialog.changes, "voice": self.voice.currentData(),
+                       "focus": self.list.currentRow()}
+            try:
+                write(self.settings, updated)
+            except (OSError, StudioError):
+                message = "Could not save the pronunciation. Check the data drive."
+                self.message(message, True)
+            else:
+                self.prefs = updated
+                self.update_medical()
+                message = dialog.confirmation + " Choose Create audiobook to update affected recordings."
+                self.message(message)
+        dialog.deleteLater()
+        return message
+
+    def update_check_button(self):
+        if not self.output:
+            return
+        report = self.has_report()
+        self.check_button.setVisible(bool(report or check_audio.runtime()))
+        self.check_button.setText("Audio report" if report else "Check audio")
+        self.check_button.setToolTip("Review your latest MP3 export. Check a sample or every recording.")
+        self.check_button.setEnabled(not self.busy and not self.apply_text.isEnabled()
+                                     and (self.output / "index.json").exists())
+
+    def has_report(self):
+        return check_audio.report_path(self.output) is not None
+
+    def check_export(self):
+        self.silence()
+        if self.has_report():
+            self.show_check()
+        else:
+            from review import CheckScope
+            dialog = CheckScope(self)
+            if dialog.exec() == QDialog.Accepted:
+                self.start_check(dialog.full)
+            dialog.deleteLater()
+
+    def start_check(self, full):
+        self.start(dict(action="verify", key=self.key, edition=self.output.name, full=full))
+
+    def show_check(self):
+        from review import AudioReview
+        dialog = AudioReview(self, self.output)
+        accepted = dialog.exec() == QDialog.Accepted
+        if dialog.run_full:
+            self.start_check(True)
+        elif accepted and dialog.item is not None:
+            item = dialog.item
+            self.search.clear()
+            self.view.setCurrentIndex(2)
+            self.list.setCurrentRow(item["chapter"])
+            ids = set(item["ids"])
+            candidates = [n for n, row in enumerate(self.model.items) if row["id"] in ids]
+            phrase = next((d["expected"] for d in item["changes"] if d["expected"]), "")
+            index = next((n for n in candidates
+                          if phrase and phrase in wording(self.model.items[n], self.prefs).casefold()),
+                         candidates[0] if candidates else None)
+            if index is not None:
+                self.rows.setCurrentIndex(self.model.index(index))
+                self.rows.scrollTo(self.rows.currentIndex(), QAbstractItemView.PositionAtCenter)
+                if phrase:
+                    cursor = self.edit.document().find(phrase, 0, QTextDocument.FindWholeWords)
+                    if not cursor.isNull():
+                        self.edit.setTextCursor(cursor)
+                        self.edit.setFocus()
+                        self.edit.centerCursor()
+            else:
+                self.message("That passage is outside this page range. Reset the range to view it.")
+        dialog.deleteLater()
+
+    def categories_changed(self):
+        self.prefs["kinds"] = [k for k, b in self.categories.items() if b.isChecked()]
+        self.sync_filters()
+        self.refresh()
+
+    def whole_range(self):
+        self.first.setValue(1)
+        self.last.setValue(self.book["pages"])
+
+    def pages_changed(self):
+        if self.first.value() > self.last.value():
+            if self.sender() is self.first:
+                self.last.setValue(self.first.value())
+            else:
+                self.first.setValue(self.last.value())
+        self.prefs.update(first=self.first.value(), last=self.last.value())
+        self.refresh()
+        self.focus_selected()
+
+    def focus_selected(self):
+        selected = [i for i, _, _ in selection(self.book, self.prefs)]
+        if self.list.currentRow() not in selected and selected:
+            self.list.setCurrentRow(selected[0])
+
+    def pick(self, all_chapters):
+        self.list.blockSignals(True)
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.Checked if all_chapters or i == self.list.currentRow() else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self.chapter_changed()
+
+    def chapter_changed(self):
+        self.prefs["chapters"] = [i for i in range(self.list.count())
+                                  if self.list.item(i).checkState() == Qt.Checked]
+        self.refresh()
+
+    def refresh(self):
+        groups = list(selection(self.book, self.prefs))
+        edits = self.prefs["edits"]
+        words = sum(len(edits[r["id"]].split()) if r["id"] in edits else r["words"]
+                    for _, _, rows in groups for r in rows)
+        mins = round(words / 150)
+        estimate = f"{mins//60} hr {mins%60:02} min" if mins >= 60 else (f"{mins} min" if mins else ("< 1 min" if words else "0 min"))
+        metrics = self.book["metrics"]
+        known = self.book["structured"]
+        unit = "track" if len(groups) == 1 else "tracks"
+        meta = f"{self.book['pages']:,} pages    /    {len(groups)} {unit} selected    /    {words:,} words"
+        self.hero.describe("TEXTBOOK DETECTED" if known else "DIGITAL PDF", self.book["title"],
+                           meta, estimate, "at 150 words per minute")
+        self.scope.setText(f"{metrics.get('panels',0)} web panels found   ·   {len(self.prefs['overrides'])} manual choices")
+        self.create.setEnabled(bool(words and self.voice.currentData()))
+        self.create.setText("Create audiobook" if words else "Nothing selected")
+        self.refresh_rows()
+        self.save_timer.start(250)
+
+    def refresh_rows(self, *_):
+        index = self.list.currentRow()
+        if self.book is None or index < 0 or index >= len(self.book["chapters"]):
+            return
+        chapter = self.book["chapters"][index]
+        old = self.current["id"] if self.current else None
+        mode, search = self.view.currentIndex(), self.search.text().lower()
+        items = []
+        selected = 0
+        for row in chapter["rows"]:
+            if not self.prefs["first"] <= row["page"] <= self.prefs["last"]:
+                continue
+            spoken = wording(row, self.prefs)
+            enabled = includes(row, self.prefs) and bool(spoken)
+            if mode < 2 and enabled != (mode == 0):
+                continue
+            if search and search not in (row["raw"] + " " + spoken).lower():
+                continue
+            if row["id"] == old:
+                selected = len(items)
+            items.append(row)
+        self.model.replace(items, self.prefs)
+        if items and mode == 0 and not search and (old is None or items[selected]["id"] != old):
+            # Offer a complete paragraph instead of a chapter number or an isolated bullet.
+            selected = next((i for i,r in enumerate(items[:28]) if r["words"] >= 22
+                             and r["kind"] in ("lesson", "recap") and not r["text"].startswith("•")), 0)
+        if items:
+            self.rows.setCurrentIndex(self.model.index(selected))
+        else:
+            self.switch_row(QModelIndex())
+
+    def switch_row(self, index):
+        self.current = self.model.items[index.row()] if index.isValid() else None
+        row = self.current
+        for w in (self.toggle, self.source, self.undo, self.edit):
+            w.setEnabled(bool(row))
+        if row:
+            chosen = includes(row, self.prefs)
+            text = wording(row, self.prefs)
+            self.where.setText(f"PAGE {row['page']}    /    {KINDS[row['kind']].upper()}")
+            self.toggle.setText("Skip" if chosen else "Restore")
+            self.toggle.setEnabled(bool(text))
+            self.edit.setPlainText(text)
+        else:
+            self.edit.clear()
+            self.where.setText("NO MATCHING PASSAGES")
+        self.edited()
+
+    def edited(self):
+        row = self.current
+        changed = bool(row and self.edit.toPlainText() != wording(row, self.prefs))
+        self.apply_text.setEnabled(changed)
+        self.open_button.setEnabled(not changed and not self.busy)
+        self.speech_button.setEnabled(not changed and not self.busy)
+        self.terms_button.setEnabled(not changed)
+        self.update_check_button()
+        for widget in (self.rows, self.view, self.search, self.list.parentWidget(), self.voice):
+            widget.setEnabled(not changed)
+        self.toggle.setEnabled(bool(row and wording(row, self.prefs) and not changed))
+        can_play = bool(row and wording(row, self.prefs) and self.voice.currentData() and not changed)
+        rev = self.prefs["takes"].get(row["id"], 0) if row else 0
+        self.preview.setEnabled(can_play)
+        self.retake.setEnabled(can_play)
+        self.previous.setEnabled(can_play and rev > 0)
+        if changed:
+            note = "Save before switching passages."
+        elif not row:
+            note = "Try a different chapter or filter."
+        elif self.list.currentRow() not in self.prefs["chapters"]:
+            note = "Chapter excluded from export."
+        elif not includes(row, self.prefs) or not wording(row, self.prefs):
+            note = "Excluded from export."
+        else:
+            note = f"Take {rev + 1}   ·   Addresses muted"
+        self.note.setText(note)
+
+    def commit_edit(self):
+        try:
+            text = speech(self.edit.toPlainText())
+        except StudioError as exc:
+            self.message(str(exc), True)
+            return
+        self.prefs["edits"][self.current["id"]] = text
+        self.refresh()
+        self.message("Edit saved. Only changed recordings need to be made again.")
+
+    def show_source(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Original text   ·   Page {self.current['page']}")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(self.current["raw"])
+        box.exec()
+
+    def toggle_row(self):
+        row = self.current
+        key = row["id"]
+        desired = not includes(row, self.prefs)
+        if desired == (row["kind"] in self.prefs["kinds"]):
+            self.prefs["overrides"].pop(key, None)
+        else:
+            self.prefs["overrides"][key] = desired
+        self.refresh()
+
+    def reset_row(self):
+        for record in ("overrides", "edits", "takes"):
+            self.prefs[record].pop(self.current["id"], None)
+        self.refresh()
+
+    def update_medical(self):
+        # Keep the exact voice-specific prompts in the export plan for offline rechecks.
+        profile = medical.profile(self.glossary, self.voice.currentData())
+        self.prefs["medical_profile"] = profile
+        self.terms_button.setText("Pronunciations  ·  Auto" if medical.active(self.prefs) else "Pronunciations")
+
+    def voice_changed(self):
+        self.silence()
+        if not (self.voice.currentData() or "").startswith("qwen:"):
+            self.worker.release()
+        if self.book:
+            self.update_medical()
+            self.refresh()
+
+    def silence(self):
+        if self.player.isActive() or self.preview.text() == "Stop audio":
+            winsound.PlaySound(None, 0)
+            self.player.stop()
+            self.preview.setText("▶   Preview")
+            if self.status.text().startswith("Playing this passage"):
+                self.message(f"Preview saved  ·  {self.result['performance']}")
+            if self.pron_dialog:
+                self.pron_dialog.stop.hide()
+                self.pron_dialog.status.setText("Preview stopped. Try another spelling or apply it to the book.")
+
+    def play(self):
+        if self.player.isActive():
+            self.silence()
+        elif self.current:
+            self.render(self.current["id"])
+
+    def new_take(self):
+        key = self.current["id"]
+        takes = self.prefs["takes"]
+        takes[key] = takes.get(key, 0) + 1
+        self.edited()
+        self.render(key)
+
+    def old_take(self):
+        key = self.current["id"]
+        self.prefs["takes"][key] = max(0, self.prefs["takes"].get(key, 0) - 1)
+        self.edited()
+        self.render(key)
+
+    def export(self):
+        if self.apply_text.isEnabled():
+            self.message("Save the current edit before exporting.", True)
+            return
+        self.render(None)
+
+    def render(self, only):
+        self.save()
+        self.start(dict(action="render", key=self.key, prefs=self.prefs, voice=self.voice.currentData(), only=only))
+
+    def reveal(self):
+        folder = safe(self.output if self.output.exists() else self.root)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def start(self, job):
+        if self.busy:
+            return
+        self.silence()
+        try:
+            safe(DATA / "stop").unlink(missing_ok=True)
+            key = speaker.session_key(job)
+            if key is None:
+                write(DATA / "request.json", job)
+            if job["action"] == "verify":
+                setup = check_audio.runtime()
+                if not setup:
+                    raise StudioError("The local Whisper worker is no longer available.")
+                program = setup[0]
+            else:
+                program = speaker.executable(job.get("voice", ""))
+        except (OSError, StudioError) as exc:
+            self.message(str(exc), True)
+            return
+        self.busy = job
+        self.result = self.failure = None
+        self.stopping = False
+        self.open_button.setEnabled(False)
+        self.speech_button.setEnabled(False)
+        self.check_button.setEnabled(False)
+        self.stack.setEnabled(False)
+        self.dock.setEnabled(False)
+        self.bar.show()
+        self.bar.setRange(0, 0)
+        self.stop.setEnabled(True)
+        self.stop.show()
+        self.message({"scan": "Opening PDF…", "verify": "Preparing the audio check…",
+                      "render": "Preparing the narrator…"}[job["action"]])
+        self.worker.start(program, job, key)
+
+    def progress(self, done, total, text):
+        self.message(text)
+        if self.pron_dialog:
+            self.pron_dialog.status.setText(text)
+        self.bar.setRange(0, total)
+        self.bar.setValue(done)
+
+    def gpu_ready(self, ready):
+        self.gpu_state.setVisible(ready)
+        self.release_gpu.setVisible(ready)
+        if ready:
+            self.show_idle_time()
+            self.countdown.start(1000)
+        else:
+            self.countdown.stop()
+
+    def show_idle_time(self):
+        seconds = max(0, self.worker.idle.remainingTime() + 999) // 1000
+        self.gpu_state.setText(f"GPU ready  ·  {seconds // 60}:{seconds % 60:02}")
+
+    def cancel(self):
+        self.stopping = True
+        self.stop.setEnabled(False)
+        self.worker.cancel()
+        self.message("Stopping after the current operation…")
+
+    def completed(self, result, error):
+        self.result, self.failure = result, error
+        job, self.busy = self.busy, None
+        self.stack.setEnabled(True)
+        self.dock.setEnabled(True)
+        self.open_button.setEnabled(True)
+        self.speech_button.setEnabled(True)
+        self.update_check_button()
+        self.bar.hide()
+        self.stop.hide()
+        if self.stopping and not self.result:
+            if job["action"] == "verify":
+                self.message("Audio check stopped. Choose the same check to resume with saved results.")
+            else:
+                self.message("Stopped. Finished recordings are saved for your next run.")
+        elif not self.result:
+            self.message(self.failure or "The worker closed unexpectedly. Your completed recordings are safe.", True)
+        elif job["action"] == "scan":
+            self.loaded(self.result["key"])
+        elif job["action"] == "verify":
+            self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
+                         f"{self.result['flagged']:,} recordings flagged. "
+                         f"Reused {self.result['reused']:,} transcriptions.")
+            self.show_check()
+        elif job.get("only"):
+            try:
+                path = self.result["path"]
+                with wave.open(path, "rb") as wav:
+                    ms = round(1000 * wav.getnframes() / wav.getframerate())
+                winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+                self.player.start(ms + 100)
+                self.preview.setText("Stop audio")
+                if job["voice"].startswith("qwen:"):
+                    self.message(f"Playing this passage  ·  {self.result['performance']}")
+                else:
+                    self.message("Playing this passage. Windows voices may sound identical on repeated takes.")
+            except (RuntimeError, OSError):
+                self.message("Audio was saved but playback failed. Check your audio device.", True)
+        else:
+            self.output = Path(self.result["path"]).parent
+            self.update_check_button()
+            self.message(f"M4B and MP3 ready. Reused {self.result['reused']:,} recordings. "
+                         f"Choose Show files.  ·  {self.result['performance']}")
+        if self.pron_dialog and "trial" in job:
+            self.pron_dialog.complete(self.status.text())
+
+    def closeEvent(self, event):
+        if self.busy:
+            self.message("Stop the current job before closing the studio.")
+            event.ignore()
+            return
+        if self.apply_text.isEnabled():
+            self.message("Save or reset this passage before closing.", True)
+            event.ignore()
+            return
+        self.silence()
+        self.save()
+        self.worker.shutdown()
+        super().closeEvent(event)

@@ -1,0 +1,255 @@
+"""Compile a reversible spoken script for a single chapter, before any voice is loaded."""
+from collections import Counter
+from dataclasses import dataclass
+import re
+
+from medical import active
+from policy import ADDRESS, SUSPECT, parts, speech, wording
+from storage import StudioError
+
+# Only activate an ambiguous short form if this chapter explicitly defines it.
+TERMS = {
+    "CO": "cardiac output", "HR": "heart rate", "SV": "stroke volume",
+    "EDV": "end diastolic volume", "ESV": "end systolic volume",
+    "AV": "atrioventricular", "SA": "sinoatrial", "MI": "myocardial infarction",
+    "NE": "norepinephrine", "ECG": "electrocardiogram",
+    "CPR": "cardiopulmonary resuscitation",
+}
+PLURALS = {"HR", "SV", "EDV", "ESV", "MI", "ECG"}
+DEFINITIONS = {
+    key: re.compile(r"(?i:\b" + phrase.replace(" ", r"[ -]") + r")\s*\(" + key + r"\)")
+    for key, phrase in TERMS.items()
+}
+BODY = {"lesson", "recap"}
+UNITS = {
+    "bpm": "beat per minute", "mV": "millivolt", "ms": "millisecond",
+    "mL": "milliliter", "L": "liter", "cm": "centimeter", "mm": "millimeter",
+    "kg": "kilogram", "lb": "pound", "mg": "milligram", "µg": "microgram", "μg": "microgram",
+    "mL/min": "milliliter per minute", "L/min": "liter per minute",
+    "mmHg": "millimeter of mercury", "Hz": "hertz", "%": "percent",
+}
+NUMBER = r"\d+(?:\.\d+)?"
+MEASURE = re.compile(
+    rf"(?<![\w.])([−–+\-]?{NUMBER})(?:\s*([–-])\s*([−+\-]?{NUMBER}))?"
+    r"(\s*|-)(mL/\s*min|L/\s*min|mm\s*Hg|bpm|mV|ms|mL|L|cm|mm|kg|lb|mg|[μµ]g|Hz|%)(?![\w/])")
+EQUATION = re.compile(r"\b([A-Z]{2,4})\s*=\s*([A-Z]{2,4})\s*([×–−-])\s*([A-Z]{2,4})\b")
+ION = re.compile(r"(?<!\w)(Ca2\+|Na\+|K\+|Cl−|Cl-)(?!\w)")
+ION_NAMES = {"Ca2+": "calcium two plus", "Na+": "sodium plus", "K+": "potassium plus",
+             "Cl−": "chloride minus", "Cl-": "chloride minus"}
+END = re.compile(r"""[.!?]["'”’)\]]*$""")
+SECTION = re.compile(r"^(?:chapter\s+\d+\b|\d+\.\d+\s+[A-Z]|chapter review$)", re.I)
+
+
+def settings(prefs, structured):
+    return dict(units=prefs.get("units", structured), terms=prefs.get("terms", structured),
+                flow=prefs.get("flow", True), pace=prefs.get("pace", "Natural"),
+                replacements=prefs.get("replacements", {}), folded_terms=prefs.get("folded_terms", []))
+
+
+def signed(number):
+    if number.startswith("+"):
+        return "plus " + number[1:]
+    if number.startswith(("−", "–", "-")):
+        return "minus " + number[1:]
+    return number
+
+
+def measure(match):
+    left, dash, right, separator, raw = match.groups()
+    unit = UNITS[raw.replace(" ", "")]
+    if (separator != "-" and (dash or not re.fullmatch(r"[−–+\-]?1(?:\.0+)?", left))
+            and unit not in ("hertz", "percent")):
+        noun, sep, suffix = unit.partition(" ")
+        unit = noun + "s" + sep + suffix
+    return signed(left) + (" to " + signed(right) if dash else "") + " " + unit
+
+
+def can_fold(source):
+    # Mixed-case units and short abbreviations such as CO have other meanings.
+    return (len(source) >= 4 and not (source.isupper() and len(source) <= 6)
+            and source not in UNITS
+            and all(ch.isalpha() or ch in " '-’" for ch in source))
+
+
+def custom_rules(pairs, folded=()):
+    result = {}
+    for source, target in pairs:
+        source, target = source.strip(), target.strip()
+        if not source and not target:
+            continue
+        if not source or not target or len(source) > 64 or len(target) > 120:
+            raise StudioError("Enter both a term (up to 64 characters) and a pronunciation (up to 120).")
+        if source in result:
+            raise StudioError("Each written term can have only one pronunciation.")
+        if not any(c.isalnum() for c in source) or not any(c.isalnum() for c in target):
+            raise StudioError("Each term and pronunciation needs at least one letter or number.")
+        if any(ADDRESS.search(x) or SUSPECT.search(x) or any(c in x for c in "<>\r\n")
+               for x in (source, target)):
+            raise StudioError("Use plain words without links, line breaks or markup.")
+        result[source] = target
+    if len(result) > 512:
+        raise StudioError("Use up to 512 personal pronunciation rules per book.")
+    spellings = Counter(name.casefold() for name in result)
+    for term in set(folded).intersection(result):
+        if not can_fold(term):
+            raise StudioError("Keep exact capitalization for abbreviations, numbers and symbols.")
+        if spellings[term.casefold()] > 1:
+            raise StudioError("Two rules cover the same capitalization. Keep one or use exact case.")
+    return result
+
+
+def rule_pattern(keys, folded=()):
+    if not keys:
+        return None
+    alternatives = []
+    for key in sorted(keys, key=len, reverse=True):
+        pattern = re.escape(key)
+        alternatives.append(f"(?i:{pattern})" if key in folded else pattern)
+    return re.compile(r"(?<!\w)(?:" + "|".join(alternatives) + r")(?!\w)")
+
+
+class Pronunciation:
+    def __init__(self, chapter, prefs, structured):
+        self.options = settings(prefs, structured)
+        self.learned = {}
+        if self.options["terms"]:
+            evidence = " ".join(r["text"] for r in chapter["rows"] if r["kind"] in BODY)
+            for code, pattern in DEFINITIONS.items():
+                if pattern.search(evidence):
+                    self.learned[code] = TERMS[code]
+                    if code in PLURALS:
+                        self.learned[code + "s"] = TERMS[code] + "s"
+        folded = set(self.options["folded_terms"])
+        self.custom = custom_rules(self.options["replacements"].items(), folded)
+        automatic = active(prefs)
+        self.custom.update(automatic)
+        folded.update(automatic)
+        self.folded = {k.casefold(): k for k in folded if k in self.custom}
+        self.matcher = rule_pattern({**self.learned, **self.custom}, folded)
+        self.personal = rule_pattern(self.custom, folded) if self.learned else None
+
+    def custom_key(self, token):
+        return token if token in self.custom else self.folded.get(token.casefold())
+
+    def automatic(self, match):
+        token = match[0]
+        # Let listeners hear the short form when it is first introduced.
+        if match.start() and match.string[match.start()-1] == "(" and match.string[match.end():match.end()+1] == ")":
+            return " ".join(token)
+        term = self.learned.get(token, token)
+        if match.start() == 0 or match.string[:match.start()].rstrip().endswith((".", "?", "!")):
+            term = term.capitalize()
+        return term
+
+    def expand(self, match):
+        key = self.custom_key(match[0])
+        if key is not None:
+            return self.custom[key]
+        term = self.automatic(match)
+        if self.personal:
+            # Apply personal pronunciation to automatic expansions, never to
+            # the output of another personal rule.
+            term = self.personal.sub(lambda m: self.custom.get(self.custom_key(m[0]), m[0]), term)
+        return term
+
+    def formula(self, match):
+        left, a, op, b = match.groups()
+        if all(code in self.learned for code in (left, a, b)):
+            return f"{left} equals {a} {'times' if op == '×' else 'minus'} {b}"
+        return match[0]
+
+    def prepare(self, row, prefs):
+        value = speech(wording(row, prefs))
+        if self.options["flow"]:
+            value = value.removeprefix("•").strip()
+            # A heading and its paragraph can share one PDF text block.
+            first, delim, body = row["raw"].partition("\n")
+            if (delim and row["id"] not in prefs["edits"] and len(first) < 82 and
+                    value.startswith(first + " ") and body[:1].isupper() and
+                    re.fullmatch(r"[A-Z][A-Za-z ':&-]+", first) and
+                    (first.isupper() or all(word[0].isupper() or word in {"of", "the", "in", "and", "to"}
+                                           for word in first.split()))):
+                value = first + ". " + value[len(first):].lstrip()
+        value = EQUATION.sub(self.formula, value)
+        if self.options["units"]:
+            value = MEASURE.sub(measure, value)
+            value = re.sub(r"(?<!\w)(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?)\b", r"\1 to \2", value)
+            value = ION.sub(lambda m: ION_NAMES[m[0]], value)
+        return value
+
+    def line(self, row, prefs):
+        value = self.prepare(row, prefs)
+        if self.matcher:
+            value = self.matcher.sub(self.expand, value)
+        if self.learned:
+            value = re.sub(r"\b([Aa])n (?=(?:heart rate|stroke volume|myocardial infarction|sinoatrial|norepinephrine)\b)",
+                           r"\1 ", value)
+            value = re.sub(r"\b([Aa]) (?=(?:electrocardiogram|end diastolic volume|end systolic volume|atrioventricular)\b)",
+                           r"\1n ", value)
+        return speech(value)
+
+
+@dataclass(frozen=True)
+class Piece:
+    text: str
+    ids: tuple
+    pages: tuple
+    after: str
+
+
+def continuation(previous, row, before, after):
+    if previous["kind"] != row["kind"] or row["kind"] not in BODY:
+        return False
+    if row["page"] - previous["page"] not in (0, 1) or END.search(before):
+        return False
+    if previous["text"].startswith("•") or row["text"].startswith("•"):
+        return False
+    if before.endswith((":", "...")) or SECTION.match(before):
+        return False
+    if re.search(r"\((?:see\s*)?$", before, re.I) or re.match(r"^(?:Figure|Table) \d", after):
+        return True
+    return before and after and after[0].islower() and len(before.split()) >= 4
+
+
+def split_group(group, prefer_clauses=True):
+    combined, spans = "", []
+    for row, text in group:
+        if combined:
+            combined += " "
+        spans.append((len(combined), len(combined) + len(text), row))
+        combined += text
+    cursor = 0
+    for part in parts(combined, prefer_clauses=prefer_clauses):
+        i = combined.index(part, cursor)
+        cursor = i + len(part)
+        members = [r for start, end, r in spans if start < cursor and end > i]
+        if cursor < len(combined):
+            after = "sentence" if END.search(part) else "phrase"
+        elif members[-1]["text"].startswith("•"):
+            after = "item"
+        elif SECTION.match(part) or (len(part.split()) <= 8 and not END.search(part)):
+            after = "heading"
+        else:
+            after = "paragraph"
+        yield Piece(part, tuple(r["id"] for r in members), tuple(r["page"] for r in members), after)
+
+
+def compile_chapter(chapter, rows, prefs, structured, legacy=False):
+    speaker = Pronunciation(chapter, prefs, structured)
+    if legacy:
+        speaker.personal = None
+    prefer_clauses = speaker.options["flow"] and not legacy
+    group = []
+    for row in rows:
+        try:
+            text = speaker.line(row, prefs)
+        except StudioError as exc:
+            raise StudioError(f"Page {row['page']}. {exc}") from exc
+        if group:
+            previous, before = group[-1]
+            if not speaker.options["flow"] or not continuation(previous, row, before, text):
+                yield from split_group(group, prefer_clauses)
+                group = []
+        group.append((row, text))
+    if group:
+        yield from split_group(group, prefer_clauses)

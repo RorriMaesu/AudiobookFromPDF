@@ -1,0 +1,129 @@
+{
+  "device": "NVIDIA GeForce RTX 5060 Ti",
+  "unit": "seconds",
+  "outputs_identical": true,
+  "separate_worker": [
+    {
+      "name": "Mira",
+      "action": "first",
+      "seconds": 14.3832,
+      "synthesis": 2.5065,
+      "audio": 6.1503,
+      "reused": 0,
+      "total": 1,
+      "sha": "a4125ba9e3adf449aa4492e8594af374735e74f663dc58d83ae17438320003bd"
+    },
+    {
+      "name": "Mira",
+      "action": "retake",
+      "seconds": 13.7936,
+      "synthesis": 2.1858,
+      "audio": 5.2712,
+      "reused": 0,
+      "total": 1,
+      "sha": "383a1eca9dcec27164e5c7fe187abe015b2db649f689c042f9335803469ca6c6"
+    },
+    {
+      "name": "Rowan",
+      "action": "switch",
+      "seconds": 13.791,
+      "synthesis": 2.1238,
+      "audio": 5.111,
+      "reused": 0,
+      "total": 1,
+      "sha": "d093bec987f5af926d1756ae0cb0019edf843f9e935ae9b5e3d757c1dd0c871d"
+    },
+    {
+      "name": "Mira",
+      "action": "return",
+      "seconds": 14.3687,
+      "synthesis": 2.6549,
+      "audio": 6.5499,
+      "reused": 0,
+      "total": 1,
+      "sha": "52374df5d420e0a979cb4b7173ca0d7f620417db3987e57a7c167919b3a2e315"
+    },
+    {
+      "name": "Mira",
+      "action": "cached",
+      "seconds": 0.2318,
+      "synthesis": 0.0,
+      "audio": 0.0,
+      "reused": 1,
+      "total": 1,
+      "sha": "383a1eca9dcec27164e5c7fe187abe015b2db649f689c042f9335803469ca6c6"
+    },
+    {
+      "name": "Mira",
+      "action": "export",
+      "seconds": 20.5848,
+      "synthesis": 8.3159,
+      "audio": 20.689,
+      "reused": 2,
+      "total": 6,
+      "sha": "1c17b3326256a5de862b50419ecd49e4194d765e4727fcbb0d4572975f2aeb3f"
+    }
+  ],
+  "shared_worker": [
+    {
+      "name": "Mira",
+      "action": "first",
+      "seconds": 13.6102,
+      "synthesis": 2.3842,
+      "audio": 6.1503,
+      "reused": 0,
+      "total": 1,
+      "sha": "a4125ba9e3adf449aa4492e8594af374735e74f663dc58d83ae17438320003bd"
+    },
+    {
+      "name": "Mira",
+      "action": "retake",
+      "seconds": 2.1248,
+      "synthesis": 2.0295,
+      "audio": 5.2712,
+      "reused": 0,
+      "total": 1,
+      "sha": "383a1eca9dcec27164e5c7fe187abe015b2db649f689c042f9335803469ca6c6"
+    },
+    {
+      "name": "Rowan",
+      "action": "switch",
+      "seconds": 2.0994,
+      "synthesis": 1.9581,
+      "audio": 5.111,
+      "reused": 0,
+      "total": 1,
+      "sha": "d093bec987f5af926d1756ae0cb0019edf843f9e935ae9b5e3d757c1dd0c871d"
+    },
+    {
+      "name": "Mira",
+      "action": "return",
+      "seconds": 2.5996,
+      "synthesis": 2.5114,
+      "audio": 6.5499,
+      "reused": 0,
+      "total": 1,
+      "sha": "52374df5d420e0a979cb4b7173ca0d7f620417db3987e57a7c167919b3a2e315"
+    },
+    {
+      "name": "Mira",
+      "action": "cached",
+      "seconds": 0.1251,
+      "synthesis": 0.0,
+      "audio": 0.0,
+      "reused": 1,
+      "total": 1,
+      "sha": "383a1eca9dcec27164e5c7fe187abe015b2db649f689c042f9335803469ca6c6"
+    },
+    {
+      "name": "Mira",
+      "action": "export",
+      "seconds": 9.4398,
+      "synthesis": 7.9604,
+      "audio": 20.689,
+      "reused": 2,
+      "total": 6,
+      "sha": "1c17b3326256a5de862b50419ecd49e4194d765e4727fcbb0d4572975f2aeb3f"
+    }
+  ]
+}

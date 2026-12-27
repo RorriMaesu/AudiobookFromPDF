@@ -1,0 +1,1115 @@
+"""Run with python -B -m unittest discover -s tests -v on Windows."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from contextlib import nullcontext
+from unittest.mock import Mock, patch
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "studio"))
+os.environ["AUDIOBOOK_DATA"] = str(ROOT / ".work" / ("test-" + uuid.uuid4().hex[:10]))
+from storage import DATA, prepare, safe, read, write, project, StudioError, digest
+prepare()
+
+import pymupdf
+from reader import scan, VERSION, restore_prose
+from narration import compile_chapter, custom_rules, Pronunciation
+from terms import BookTerms, updated, focus_term
+from pacing import timeline, margins
+import check_audio
+from findings import recurring, review_samples, same_difference
+from speech_diff import category, compare, matches_written_term
+from speech_scan import chapter_pcm, transcripts
+from policy import clean, speech, parts, defaults, selection, includes, ADDRESS, SUSPECT
+import audio
+import medical
+import speaker
+
+
+def silent(*args):
+    pass
+
+
+def sample(path):
+    """Original passages only, using physical pages and validated outline destinations."""
+    toc = []
+    with pymupdf.open() as doc:
+        for number, name in enumerate(("Anatomy of a heartbeat", "A trip to the lungs"), 1):
+            page = doc.new_page()
+            chapter = f"Chapter {number}  {name}"
+            entries = [
+                (55, chapter, 18),
+                (105, "A heartbeat begins with an electrical signal.", 12),
+                (135, "A change in pressure opens a valve. The blood moves forward.", 12),
+                (165, "Visit this site (https://example.org/heart) to explore a model.", 12),
+                (205, "The valves prevent blood from flowing backward.", 12),
+                (255, "Key Terms", 14),
+                (285, "Valve - a structure that controls flow.", 12),
+                (335, "Chapter Review", 14),
+                (370, "Pressure differences guide the direction of blood flow.", 12),
+                (430, "Review Questions", 14),
+                (465, "Which chambers fill before the heart contracts?", 12),
+            ]
+            for y, text, size in entries:
+                page.insert_text((72, y), text, fontsize=size)
+                if size > 12:
+                    toc.append([1 if size == 18 else 2, text, number, y - size * 1.075])
+        doc.set_toc(toc)
+        doc.set_metadata({"title": "A Heart in Motion"})
+        doc.save(path)
+
+
+def get_book():
+    path = DATA / "Sample book.pdf"
+    if not path.exists():
+        sample(path)
+    key = scan(path, silent)
+    return project(key), read(project(key) / f"book-v{VERSION}.json")
+
+
+class PolicyTests(unittest.TestCase):
+    def test_mask_and_preserve(self):
+        cases = [
+            ("Keep this. Visit https://example.org/go?x=1 for details. Keep that.", "Keep this. Keep that."),
+            ("Readings (https://example.org/x) stay at pH 7.4.", "Readings stay at pH 7.4."),
+            ("A signal (https://example.org/l/\nheart) arrives.", "A signal arrives."),
+            ("Signal (https://exam\nple.org/flow) detected.", "Signal detected."),
+            ("The heart (www.example.\norg/page) pumps.", "The heart pumps."),
+            ("A signal (https:\n//example.org) arrives.", "A signal arrives."),
+            ("The value is 7.35. No change at 5 mg.", "The value is 7.35. No change at 5 mg."),
+            ("Write to help@example.org. Continue.", "Write to. Continue."),
+            ("A source (doi:10.1234/fake.23) confirms it.", "A source confirms it."),
+            ("See this site (example.org). The vein is not empty.", "The vein is not empty."),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(clean(source), expected)
+
+    def test_inference_limits(self):
+        text = "One. Two. Three. " + "A signal moves " * 80
+        chunks = list(parts(text))
+        self.assertEqual(" ".join(chunks), text.strip())
+        self.assertTrue(all(0 < len(chunk) <= 320 for chunk in chunks))
+        with self.assertRaises(StudioError):
+            speech("https://example.org")
+        with self.assertRaises(StudioError):
+            speech("Broken http:/ link")
+
+    def test_no_system_output(self):
+        with self.assertRaises(StudioError):
+            safe(Path("C:/books/new.mp3"))
+        with self.assertRaises(StudioError):
+            safe(DATA / "../elsewhere.wav")
+
+    def test_digital_and_ranges(self):
+        root, book = get_book()
+        self.assertEqual(len(book["boundaries"]), 6)
+        self.assertEqual(len(book["chapters"]), 2)
+        prefs = defaults(book)
+        prefs.update(first=2)
+        selected = list(selection(book, prefs))
+        self.assertEqual(len(selected), 1)
+        rows = selected[0][2]
+        self.assertEqual({r["kind"] for r in rows}, {"lesson", "recap"})
+        self.assertTrue(all(r["page"] == 2 for r in rows))
+        self.assertFalse(any("example.org" in r["text"] for r in rows))
+        term = next(r for r in book["chapters"][1]["rows"] if r["kind"] == "terms")
+        prefs["overrides"][term["id"]] = True
+        self.assertIn(term, list(selection(book, prefs))[0][2])
+
+    def test_no_outline_and_scans(self):
+        for plain in (True, False):
+            p = DATA / f"plain{plain}.pdf"
+            with pymupdf.open() as d:
+                page = d.new_page()
+                if plain:
+                    page.insert_text((70, 80), "Key Terms\nA chapter of a novel.\nOrdinary text.")
+                d.save(p)
+            if plain:
+                b = read(project(scan(p, silent)) / f"book-v{VERSION}.json")
+                self.assertEqual({r["kind"] for r in b["chapters"][0]["rows"]}, {"lesson"})
+            else:
+                with self.assertRaisesRegex(StudioError, "OCR"):
+                    scan(p, silent)
+
+    @unittest.skipUnless(os.environ.get("BOOK_PDF"), "Set BOOK_PDF for the optional private OpenStax test")
+    def test_personal_copy(self):
+        key = scan(Path(os.environ["BOOK_PDF"]), silent)
+        book = read(project(key) / f"book-v{VERSION}.json")
+        self.assertEqual(len(book["boundaries"]), 136)
+        self.assertEqual(book["metrics"]["panels"], 187)
+        self.assertEqual(book["metrics"]["cross_page"], 8)
+        self.assertEqual(book["metrics"]["cross_page_links"], 2)
+        groups = list(selection(book, defaults(book)))
+        self.assertEqual(len(groups), 28)
+        self.assertTrue(all(any(r["kind"] == "recap" for r in group) for _, _, group in groups))
+        rows = [r for _, _, group in groups for r in group]
+        self.assertTrue(all(not ADDRESS.search(r["text"]) and not SUSPECT.search(r["text"]) for r in rows))
+        self.assertFalse(any(r["kind"] in {"activity", "quiz", "terms"} for r in rows))
+        for page in (50, 843, 844):
+            self.assertEqual({r["kind"] for r in rows if r["page"] == page}, {"recap"})
+        for page in (203, 486, 487, 791):
+            self.assertTrue(any(r["page"] == page and r["kind"] == "lesson" for r in rows))
+        all_rows = [r for c in book["chapters"] for r in c["rows"]]
+        fragments = [r for r in all_rows if r["raw"].startswith(("hipreplace)", "chemotaxis)"))]
+        self.assertEqual([r["page"] for r in fragments], [379, 984])
+        self.assertTrue(all(r["text"].startswith("to ") for r in fragments))
+        self.assertTrue(any(r["page"] == 949 and "(chemotaxis)" in r["text"] for r in rows))
+        self.assertTrue(all(any(r["page"] == page and r["kind"] == "activity" for r in all_rows)
+                            for page in (486, 487)))
+        lesson = next(group for n, _, group in groups if n == 19)
+        self.assertTrue(any(r["text"].startswith("Figure 19.14a") for r in lesson))
+        self.assertFalse(any(r["text"].startswith("FIGURE 19.13") for r in lesson))
+        pieces = list(compile_chapter(book["chapters"][19], lesson, defaults(book), True))
+        original = list(compile_chapter(book["chapters"][19], lesson, defaults(book), True, legacy=True))
+        self.assertEqual(" ".join(p.text for p in pieces), " ".join(p.text for p in original))
+        self.assertTrue(all(p.text.endswith(",") for p in pieces if p.after == "phrase"))
+        self.assertTrue(any(p.pages == (803, 804) for p in pieces))
+        self.assertIn("Cardiac output equals heart rate times stroke volume", [p.text for p in pieces])
+        self.assertEqual({i for p in pieces for i in p.ids}, {r["id"] for r in lesson})
+        self.assertTrue(all(len(p.text) <= 320 for p in pieces))
+        names = medical.glossary(book)
+        self.assertGreaterEqual(len(names), 3000)
+        self.assertTrue({"acetylcholine", "sinoatrial node", "chordae tendineae"} <= set(names))
+        options = dict(defaults(book), medical_profile=medical.profile(names, "qwen:Mira"))
+        index = BookTerms(book, options)
+        offered = {e.name for e in index.entries if e.name in index.hints}
+        self.assertTrue(set(medical.GUIDE) <= offered)
+        self.assertGreater(len(offered), 400)
+        auto = " ".join(p.text for p in compile_chapter(book["chapters"][19], lesson, options, True))
+        self.assertEqual(auto.count(medical.GUIDE["chordae tendineae"]), 17)
+        self.assertEqual(auto.count(medical.GUIDE["venae cavae"]), 5)
+
+
+def passage(text, page=1, key="a"):
+    return dict(id=key, kind="lesson", raw=text, text=text, page=page)
+
+
+class MedicalTests(unittest.TestCase):
+    def setUp(self):
+        self.line = passage("The sinoatrial node (SA) and the SA node. Chyme and the venae cavae.")
+        raw = ("sinoatrial (SA) node  A definition never spoken.\n"
+               "acetylcholine (ACh)  A phrase that should stay silent.\n"
+               "superior vena cava  Text.\nPurkinje fibers  Text.\n"
+               "aorta  Text.\nventricle  Text.\ndiastole  Text.\n"
+               "chyme  Text.\nhyaline cartilage  Text.\n"
+               "naïve lymphocyte  Text.\nhttps://bad.example  Ignore.\n"
+               "unseparated term and definition")
+        terms = dict(passage(raw, key="g"), kind="terms")
+        self.chapter = dict(title="Heart", rows=[self.line, terms])
+        self.book = dict(chapters=[self.chapter], pages=1, structured=True)
+        self.names = medical.glossary(self.book)
+        self.prefs = dict(defaults(self.book), medical_profile=medical.profile(self.names, "qwen:Mira"))
+
+    def spoken(self, prefs):
+        return Pronunciation(self.chapter, prefs, True).line(self.line, prefs)
+
+    def test_extracts_headwords_only(self):
+        self.assertEqual(set(self.names), {"sinoatrial node", "acetylcholine", "superior vena cava",
+                         "purkinje fibers", "aorta", "ventricle", "diastole", "chyme", "hyaline cartilage",
+                         "naïve lymphocyte"})
+        self.assertEqual(next(selection(self.book, self.prefs))[2], [self.line])
+        self.assertFalse(medical.profile({"aorta", "ventricle", "superior vena cava"}, "qwen:Mira"))
+        self.assertFalse(medical.profile(self.names, "unrecognized"))
+        self.assertNotIn("bronchi", medical.active(self.prefs))
+
+    def test_voice_profiles_substitute_expansions_and_respect_preferences(self):
+        self.line["text"] = "The sinoatrial (SA) node and the SA node. Chyme and the venae cavae."
+        text = self.spoken(self.prefs)
+        self.assertEqual(text.count("sigh-no-atrial"), 2)
+        self.assertIn("(S A)", text)
+        self.assertIn("Chyme and the vee-nee kay-vee", text)
+        david = medical.profile(self.names, "windows:TTS_MS_EN-US_DAVID_11.0")
+        self.assertIn("kyme and the venae cavae", self.spoken(dict(self.prefs, medical_profile=david)))
+        self.assertIn("Chyme and the venae cavae", self.spoken(dict(self.prefs, auto_medical=False)))
+        paused = {**self.prefs, **medical.automatic_changes(self.prefs, "venae cavae", True)}
+        self.assertIn("venae cavae", self.spoken(paused))
+        self.assertIn("sigh-no-atrial", self.spoken(paused))
+        self.assertEqual(self.spoken({**paused, **medical.automatic_changes(paused, "venae cavae", False)}), text)
+        custom = {**self.prefs, **updated(self.prefs, "venae cavae", "my spelling", True)}
+        self.assertIn("my spelling", self.spoken(custom))
+        self.assertIn("my spelling", self.spoken(dict(custom, auto_medical=False)))
+        exact = {**self.prefs, **updated(self.prefs, "Venae", "custom", False)}
+        self.assertIn("venae cavae", self.spoken(exact))
+
+    def test_phrase_hints_and_quoted_examples(self):
+        self.line["text"] = 'First “phrase.” Try hyaline cartilage, aka “cartilage.” Start another sentence.'
+        index = BookTerms(self.book, self.prefs)
+        self.assertEqual(index.hints["hyaline cartilage"], "hyaline " + medical.GUIDE["cartilage"])
+        self.assertNotIn("superior vena cava", index.hints)
+        self.assertEqual(index.find("hyaline cartilage", True)[0].excerpt(),
+                         'Try hyaline cartilage, aka “cartilage.”')
+        self.assertIn("hyaline cartilage", self.spoken(self.prefs))
+        opts = {**self.prefs, **updated(self.prefs, "cartilage", "my wording", True)}
+        self.assertNotIn("hyaline cartilage", BookTerms(self.book, opts).hints)
+        self.assertTrue(matches_written_term("The kyme.", "The chyme.", {"chyme": "kyme"}))
+        self.assertFalse(matches_written_term("No kyme.", "The chyme.", {"chyme": "kyme"}))
+
+    def test_dictionary_targets_are_valid(self):
+        self.assertEqual(len(medical.GUIDE), len(medical.GUIDED))
+        self.assertGreaterEqual(len(medical.GUIDE), 225)
+        self.assertEqual(custom_rules(medical.GUIDE.items(), medical.GUIDE), medical.GUIDE)
+        for rules in medical.PROFILES.values():
+            self.assertEqual(custom_rules(rules.items(), rules), rules)
+            self.assertTrue(rules.keys() <= medical.GUIDE.keys())
+
+    def test_auto_export_only_changes_the_affected_recordings(self):
+        voice = next((k for k in speaker.voices() if k.startswith("windows:") and
+                      k in medical.PROFILES), None)
+        if not voice:
+            self.skipTest("Needs a supported US Windows voice")
+        root = project("b" * 64)
+        self.book.update(title="Reading test")
+        self.chapter["rows"].append(passage("An unchanged sentence.", key="plain"))
+        self.book["chapters"].append(dict(title="Next", rows=[passage("Chyme moves.", key="b")]))
+        prefs = dict(defaults(self.book), medical_profile=medical.profile(self.names, voice))
+        first = audio.render(root, self.book, dict(prefs, auto_medical=False), voice, silent)
+        auto = audio.render(root, self.book, prefs, voice, silent)
+        self.assertEqual(auto["total"] - auto["reused"], 2)
+        self.assertGreaterEqual(auto["reused"], 1)
+        plan = read(Path(auto["path"]).parent / "plan.json")
+        self.assertEqual(medical.active(plan["settings"])["chyme"], "kyme")
+        self.assertEqual([sum(text.count("kyme") for _, text, *_ in queue)
+                          for _, _, queue in plan["work"]], [1, 1])
+        self.assertNotIn("definition never spoken", str(plan["work"]))
+        prefs.update(medical.automatic_changes(prefs, "chyme", True))
+        restored = audio.render(root, self.book, prefs, voice, silent)
+        self.assertEqual(restored["path"], first["path"])
+        self.assertEqual(restored["reused"], restored["total"])
+
+    def test_automatic_editor_and_undo(self):
+        from PySide6.QtWidgets import QApplication
+        from window import Studio
+        from pronunciation_ui import PronunciationDialog
+        app = QApplication.instance() or QApplication([])
+        studio = Studio()
+        studio.book, studio.prefs = self.book, self.prefs
+        dialog = PronunciationDialog(studio, initial="venae cavae")
+        self.assertEqual(dialog.origin.text(), "AUTOMATIC")
+        self.assertIn("venae cavae", dialog.original)
+        self.assertIn("vee-nee kay-vee", dialog.proposed)
+        self.assertFalse(dialog.apply.isEnabled())
+        dialog.review_auto.click()
+        self.assertCountEqual(dialog.names, ["venae cavae", "sinoatrial"])
+        dialog.search.setText("venae cavae")
+        dialog.keep.click()
+        self.assertEqual(dialog.changes, {"keep_original": ["venae cavae"]})
+        studio.prefs.update(dialog.changes)
+        dialog = PronunciationDialog(studio, initial="venae cavae")
+        self.assertEqual(dialog.keep.text(), "Restore automatic")
+        dialog.keep.click()
+        self.assertEqual(dialog.changes["keep_original"], [])
+        dialog = PronunciationDialog(studio)
+        dialog.auto_toggle.click()
+        self.assertEqual(dialog.changes, {"auto_medical": False})
+        studio.book = None
+        studio.close()
+
+
+class TermTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [passage("Venae cavae and vena cava. The venae cavae return blood.", 1, "a"),
+                     passage("Another example of the venae cavae.", 2, "b"),
+                     passage("VENAE CAVAE and venous tissue.", 3, "c")]
+        glossary = dict(passage("venous tissue  A definition.", 1, "g"), kind="terms")
+        self.book = dict(chapters=[dict(title="One", rows=[self.rows[0], glossary]),
+                                   dict(title="Two", rows=self.rows[1:])],
+                         pages=3, structured=True)
+        self.prefs = defaults(self.book)
+        self.prefs.update(chapters=[0], first=1, last=1)
+
+    def test_occurrences_across_book_respect_modes_edits_and_case(self):
+        idx = BookTerms(self.book, self.prefs)
+        hits = idx.find("venae cavae", True)
+        self.assertEqual([h.chapter for h in hits], [0, 0, 1, 1])
+        self.assertEqual(sum(h.selected for h in hits), 2)
+        self.assertEqual(len(idx.find("venae cavae", False)), 2)
+        self.assertEqual(len(idx.find("vena cava", True)), 1)
+        self.assertEqual(len(idx.find("venous tissue", True)), 1)
+        self.assertFalse(idx.find("cav", False))
+        self.prefs["edits"]["b"] = "The veins return blood."
+        self.prefs["overrides"]["c"] = False
+        self.assertEqual(len(BookTerms(self.book, self.prefs).find("venae cavae", True)), 2)
+
+    def test_rule_propagation_longest_term_and_no_cascade(self):
+        first = updated(self.prefs, "venae cavae", "vee-nee kay-vee", True)
+        self.assertNotIn("replacements", self.prefs)
+        prefs = dict(self.prefs, **first)
+        prefs["replacements"].update({"venae": "other", "vee": "changed"})
+        pron = Pronunciation(self.book["chapters"][0], prefs, True)
+        self.assertEqual(pron.line(self.rows[0], prefs),
+                         "vee-nee kay-vee and vena cava. The vee-nee kay-vee return blood.")
+        self.assertIn("VENAE CAVAE", self.rows[2]["text"])
+        self.assertIn("vee-nee kay-vee", pron.line(self.rows[2], prefs))
+        removed = updated(prefs, "venae cavae", "", False, remove=True)
+        self.assertNotIn("venae cavae", removed["replacements"])
+        self.assertEqual(removed["folded_terms"], [])
+        for term, target in [("HR", "heart rate"), ("mmHg", "pressure"), ("Venae Cavae", "x"),
+                             ("heart", "https://example.org"), ("heart", "<speak>")]:
+            with self.assertRaises(StudioError):
+                updated(prefs, term, target, True)
+
+    def test_report_groups_different_transcriptions_by_script_phrase(self):
+        a = dict(expected="The chordae tendineae.", changes=[
+            dict(expected="tendineae", heard="tendinee"), dict(expected="tendineae", heard="tendon")])
+        b = dict(expected="Chordae tendineae", changes=[dict(expected="chordae tendineae", heard="other")])
+        self.assertEqual(focus_term(a), "chordae tendineae")
+        self.assertFalse(focus_term(dict(expected="One", changes=[dict(expected="1", heard="2")])))
+        self.rows[0]["text"] = "The chordae tendineae. Chordae tendineae."
+        idx = BookTerms(self.book, self.prefs, [a, b])
+        self.assertEqual(idx.entries[0].name, "chordae tendineae")
+        self.assertEqual(idx.entries[0].flags, 2)
+        self.assertFalse(any(e.name == "tendon" for e in idx.entries))
+
+    def test_auto_expansion_counts_and_previews(self):
+        self.rows[0]["text"] = "Myocardial infarction (MI) can be abbreviated. An MI matters."
+        idx = BookTerms(self.book, self.prefs)
+        hits = idx.find("myocardial", True)
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[-1].excerpt(), "An MI matters.")
+        prefs = {**self.prefs, **updated(self.prefs, "myocardial", "my-oh-kar-dee-ul", True)}
+        spoken = Pronunciation(self.book["chapters"][0], prefs, True).line(self.rows[0], prefs)
+        self.assertEqual(spoken.count("my-oh-kar-dee-ul"), 2)
+        self.assertIn("(M I)", spoken)
+
+    def test_checker_recognizes_written_term_only_on_full_match(self):
+        rules = {"venae cavae": "vee-nee kay-vee"}
+        expected = "Two vee-nee kay-vee are present."
+        self.assertTrue(matches_written_term(expected, "Two venae cavae are present.", rules))
+        self.assertFalse(matches_written_term(expected, "One venae cavae is present.", rules))
+        self.assertFalse(matches_written_term(expected, "Two venae cavae are not present.", rules))
+        self.assertFalse(matches_written_term(expected, "Two vena cava are present.", rules))
+        self.assertFalse(matches_written_term("Five milligrams", "Ten milligrams", {"Ten":"Five"}))
+
+    def test_cross_chapter_rerender_and_remove(self):
+        voice = next(key for key in speaker.voices() if key.startswith("windows:"))
+        root = project("a" * 64)
+        self.book["title"] = "Voice fixture"
+        prefs = defaults(self.book)
+        first = audio.render(root, self.book, prefs, voice, silent)
+        original = Path(first["path"])
+        snapshot = digest(original)
+        prefs.update(updated(prefs, "vena cava", "vee-nuh kay-vuh", True))
+        second = audio.render(root, self.book, prefs, voice, silent)
+        self.assertEqual(second["total"] - second["reused"], 1)
+        prefs.update(updated(prefs, "venae cavae", "vee-nee kay-vee", True))
+        third = audio.render(root, self.book, prefs, voice, silent)
+        self.assertEqual(third["total"] - third["reused"], 3)
+        self.assertEqual(digest(original), snapshot)
+        plan = read(Path(third["path"]).parent / "plan.json")
+        self.assertEqual([sum(text.count("vee-nee kay-vee") for _, text, *_ in queue)
+                          for _, _, queue in plan["work"]], [2, 2])
+        prefs.update(updated(prefs, "venae cavae", "", False, remove=True))
+        restored = audio.render(root, self.book, prefs, voice, silent)
+        self.assertEqual(restored["path"], second["path"])
+        self.assertEqual(restored["total"], restored["reused"])
+
+
+class FindingTests(unittest.TestCase):
+    def clip(self, expected, heard, page=1):
+        return dict(expected=expected, heard=heard, changes=compare(expected, heard),
+                    pages=[page], chapter=1, file="Heart.mp3", start=page * 2.,
+                    duration=2., ids=[str(page)])
+
+    def test_distinct_variants_and_repeated_occurrences(self):
+        clips = [self.clip("The chordae tendineae.", "The chordae tendonia."),
+                 self.clip("Chordae tendineae, then chordae tendineae.",
+                           "Chordae tendonia, then chordae tendonia."),
+                 self.clip("See the chordae tendineae.", "See the cordy tendonia."),
+                 self.clip("The chordae tendineae are here.", "The chordae tendonia are there.")]
+        groups = recurring(clips)
+        self.assertEqual(groups, [("chordae tendineae", [0, 1, 2])])
+        self.assertEqual(same_difference(clips, groups[0][1], 0), [0, 1])
+        self.assertEqual(same_difference(clips, groups[0][1], 2), [2])
+
+    def test_important_and_mixed_findings_are_never_batched(self):
+        for expected, heard in [("Two auricles", "Three oracles"), ("No auricle", "An oracle"),
+                                ("The auricle", "The"), ("The auricle", "The large auricle"),
+                                ("The auricle", ""), ("ATP", "ADP"),
+                                ("The auricle and valve", "The oracle and wall")]:
+            with self.subTest(heard=heard):
+                item = self.clip(expected, heard)
+                self.assertFalse(recurring([item, item]))
+
+    def test_exported_spelling_for_navigation_preserves_recordings_and_alerts(self):
+        cue = "vee-nee kay-vee"
+        prefs = dict(medical_profile={"venae cavae": cue})
+        clips = [self.clip("The " + cue, "The vena cavi"),
+                 self.clip("Find the " + cue, "Find the vena cavi"),
+                 self.clip("Two " + cue, "Three vena cavi"),
+                 self.clip("The " + cue + " lead", "The vee nee kay vee leads")]
+        view = review_samples(clips, prefs)
+        self.assertEqual(recurring(view), [("venae cavae", [0, 1])])
+        self.assertEqual(focus_term(view[0]), "venae cavae")
+        self.assertEqual(view[0]["spoken"], clips[0]["expected"])
+        self.assertNotIn("spoken", clips[0])
+        self.assertIs(view[2], clips[2])
+        self.assertIs(view[3], clips[3])
+        self.assertEqual(category(view[2]), "Quantity")
+        self.assertIs(review_samples(clips, dict(prefs, auto_medical=False)), clips)
+        self.assertIs(review_samples(clips, dict(replacements={"term":cue, "other":cue})), clips)
+
+    def test_group_review_navigates_filters_and_persists_only_exact_decisions(self):
+        from PySide6.QtWidgets import QApplication
+        from window import Studio
+        from review import AudioReview
+        app = QApplication.instance() or QApplication([])
+        studio = Studio()
+        folder = project("d" * 64)
+        clips = [self.clip("The auricle.", "The oracle.", 1),
+                 self.clip("The auricle again.", "The oracle again.", 2),
+                 self.clip("One auricle.", "One article.", 3),
+                 self.clip("The auricle.", "The oracle.", 4),
+                 self.clip("Two auricles.", "Three oracles.", 5)]
+        write(folder / "index.json", [])
+        report = folder / "speech-check.json"
+        write(report, dict(total=len(clips), samples=clips))
+        snapshot = digest(report)
+        review = AudioReview(studio, folder)
+        review.by_term.click()
+        self.assertEqual(review.current_ids, [0, 1, 2, 3])
+        self.assertEqual(review.batch, [0, 1, 3])
+        self.assertTrue(review.expected.extraSelections())
+        self.assertTrue(review.heard.extraSelections())
+        review.search.setText("The oracle")
+        self.assertEqual(review.batch, [0, 1, 3])
+        review.search.setText("The auricle.")
+        self.assertEqual(review.batch, [0, 3])
+        review.alike.click()
+        self.assertEqual(review.pending(), [1, 2, 4])
+        review.search.clear()
+        self.assertEqual(review.offset, 1)
+        review.next.click()
+        self.assertEqual(review.item["heard"], "One article.")
+        self.assertTrue(review.alike.isHidden())
+        review.prev.click()
+        with patch.object(studio, "pronunciations", return_value="Saved.") as editor:
+            review.pronounce.click()
+        self.assertEqual(editor.call_args.kwargs["term"], "auricle")
+        self.assertEqual(editor.call_args.kwargs["ids"], ["2"])
+        self.assertEqual(review.offset, 1)
+        self.assertEqual(review.pending(), [1, 2, 4])
+        review.reject()
+        again = AudioReview(studio, folder)
+        self.assertEqual(again.pending(), [1, 2, 4])
+        again.by_term.click()
+        again.prev.click()
+        self.assertIn("Reopen", again.alike.text())
+        again.alike.click()
+        self.assertEqual(again.pending(), list(range(5)))
+        self.assertEqual(digest(report), snapshot)
+        again.alike.click()
+        again.skip.click()
+        self.assertEqual(again.current_ids[again.offset], 2)
+        self.assertFalse(again.skip.isEnabled())
+        again.prev.click()
+        again.alike.click()
+        with patch("review.write", side_effect=OSError):
+            again.alike.click()
+        self.assertEqual(again.pending(), list(range(5)))
+        again.revision -= 1
+        again.mark.click()
+        self.assertIn("export has changed", again.changes.text())
+        self.assertEqual(again.pending(), list(range(5)))
+        again.reject()
+        studio.close()
+
+
+class SpeechTests(unittest.TestCase):
+    def test_clause_split_preserves_phrases_and_all_words(self):
+        text = "The first part is complete, but the heart continues to pump, and right ventricular pressure changes."
+        chunks = list(parts(text, limit=72))
+        self.assertEqual(" ".join(chunks), text)
+        self.assertTrue(chunks[0].endswith(","))
+        self.assertIn("right ventricular", chunks[-1])
+        self.assertLessEqual(max(map(len, chunks)), 72)
+        self.assertNotEqual(chunks, list(parts(text, 72, prefer_clauses=False)))
+        self.assertEqual(list(parts("A short line, followed by a comma.")), ["A short line, followed by a comma."])
+
+    def setUp(self):
+        self.prefs = defaults(dict(pages=2, chapters=[{}]))
+        self.chapter = {"rows": [passage("The heart rate (HR), stroke volume (SV) and cardiac output (CO).")]}
+
+    def test_evidence_required_and_case_sensitive(self):
+        enabled = Pronunciation(self.chapter, self.prefs, True)
+        other = Pronunciation({"rows": [passage("HR will be in touch.")]}, self.prefs, True)
+        self.assertEqual(enabled.line(passage("CO = HR × SV"), self.prefs),
+                         "Cardiac output equals heart rate times stroke volume")
+        self.assertEqual(enabled.line(passage("CO2 is not CO."), self.prefs), "CO2 is not cardiac output.")
+        self.assertEqual(other.line(passage("HR will be in touch."), self.prefs), "HR will be in touch.")
+        self.assertEqual(enabled.line(passage("An HR of 65 bpm."), self.prefs), "A heart rate of 65 beats per minute.")
+
+    def test_units_signs_and_decimals(self):
+        pron = Pronunciation(self.chapter, self.prefs, True)
+        for source, expected in [
+            ("−60 mV to +15 mV", "minus 60 millivolts to plus 15 millivolts"),
+            ("3–5 ms, then 1 ms.", "3 to 5 milliseconds, then 1 millisecond."),
+            ("5.25 L/ min", "5.25 liters per minute"),
+            ("A 70-kg adult.", "A 70 kilogram adult."),
+            ("55–100 mL", "55 to 100 milliliters"),
+            ("Na+ and Ca2+", "sodium plus and calcium two plus"),
+            ("No change at pH 7.35–7.45.", "No change at pH 7.35 to 7.45."),
+        ]:
+            self.assertEqual(pron.line(passage(source), self.prefs), expected)
+
+    def test_literal_overrides_no_cascade(self):
+        self.prefs["replacements"] = {"HR": "pulse", "pulse": "beat", "a.b": "letters"}
+        pron = Pronunciation(self.chapter, self.prefs, False)
+        text = "HR, hr, XHR, a.b and axb. One pulse."
+        self.assertEqual(pron.line(passage(text), self.prefs), "pulse, hr, XHR, letters and axb. One beat.")
+        for pairs in [[("A", "https://example.org")], [("A", "<audio>")], [("A", "B"), ("A", "C")]]:
+            with self.assertRaises(StudioError):
+                custom_rules(pairs)
+
+    def test_bridge_preserves_source_and_page_selection(self):
+        rows = [passage("Blood travels through the"), passage("valve.", 2, "b")]
+        chapter = {"rows": rows}
+        compiled = list(compile_chapter(chapter, rows, self.prefs, True))
+        self.assertEqual(compiled[0].text, "Blood travels through the valve.")
+        self.assertEqual(compiled[0].ids, ("a", "b"))
+        self.assertEqual(list(compile_chapter(chapter, rows[1:], self.prefs, True))[0].text, "valve.")
+        self.prefs["flow"] = False
+        self.assertEqual(len(list(compile_chapter(chapter, rows, self.prefs, True))), 2)
+        self.assertEqual(rows[1]["text"], "valve.")
+
+    def test_caption_migration_preserves_ids(self):
+        rows = [passage("Figure 5 illustrates flow."), passage("FIGURE 5 Arrow", 2, "b")]
+        for r in rows:
+            r["kind"] = "caption"
+        restore_prose({"chapters": [{"rows": rows}]})
+        self.assertEqual([(r["kind"], r["id"]) for r in rows], [("lesson", "a"), ("caption", "b")])
+
+    def test_gap_and_frame_accounting(self):
+        pcm = bytes(120) + b"\x7f\x00"*800 + bytes(1400)
+        self.assertEqual(margins(pcm, 1000), (60, 700))
+        a = dict(ids=("a",), pages=(1,), count=1560, take="abc", head=60, tail=700, after="sentence")
+        b = dict(a, tail=60, count=920, after="heading")
+        total, idx = timeline([a, b, a], 1000, "Natural")
+        self.assertEqual(idx[0]["audio_frames"], 1100)
+        self.assertEqual(idx[1]["gap_frames"], 560)
+        self.assertEqual(total, sum(entry["frames"] for entry in idx))
+        self.assertEqual(idx[2]["start"] + idx[2]["frames"], total)
+        self.assertEqual(timeline([a, b], 1000, "Original")[0], 2480)
+
+
+class GpuTests(unittest.TestCase):
+    def test_prompt_reuse_and_changed_reference(self):
+        engine = speaker.QwenSpeech.__new__(speaker.QwenSpeech)
+        engine.model, engine.prompts = Mock(), {}
+        engine.model.create_voice_clone_prompt.side_effect = ["mira", "rowan", "revised"]
+        torch, sf = Mock(), Mock()
+        torch.inference_mode.side_effect = nullcontext
+        with patch.dict(sys.modules, torch=torch, soundfile=sf):
+            for name, key, expected in [
+                ("Mira", "a", "mira"), ("Rowan", "b", "rowan"),
+                ("Mira", "a", "mira"), ("Mira", "c", "revised"),
+            ]:
+                engine.select("qwen:" + name, key)
+                self.assertEqual(engine.prompt, expected)
+        self.assertEqual(sf.read.call_count, 3)
+        self.assertEqual(len(engine.prompts), 2)
+
+    def test_session_boundary(self):
+        job = dict(key="book", action="render", prefs={}, voice="qwen:Mira")
+        model = DATA / "fixture-model"
+        model.mkdir(exist_ok=True)
+        weights = model / "model.safetensors"
+        weights.write_bytes(b"test")
+        with patch.object(speaker, "read", return_value={"portable":str(DATA)}), \
+                patch.object(speaker, "model_path", return_value=model):
+            key = speaker.session_key(job)
+            self.assertEqual(key, speaker.session_key(dict(job, voice="qwen:Rowan")))
+            self.assertNotEqual(key, speaker.session_key(dict(job, key="other-book")))
+            self.assertNotEqual(key, speaker.session_key(dict(job, prefs={"gpu_graphs":False})))
+            self.assertIsNone(speaker.session_key(dict(job, prefs={"keep_gpu":False})))
+            self.assertIsNone(speaker.session_key(dict(job, voice="windows:David")))
+            self.assertIsNone(speaker.session_key(dict(action="verify")))
+            weights.write_bytes(b"changed")
+            self.assertNotEqual(key, speaker.session_key(job))
+
+    def test_session_loads_lazily_and_hands_off_to_export(self):
+        import jobs
+        root, book = get_book()
+        row = next(selection(book, defaults(book)))[2][0]
+        first = dict(action="render", key=root.name, voice="qwen:Mira", only=row["id"],
+                     prefs=defaults(book))
+        export = dict(first, only=None)
+        voice = next(key for key in speaker.voices() if key.startswith("windows:"))
+        engine = speaker.WindowsSpeech(voice)
+        engine.select = Mock()
+        engine.backend = "Test"
+        messages = []
+        def run(*requests):
+            jobs.Session().run(json.dumps(request).encode() for request in requests)
+        with patch.object(jobs, "send", side_effect=lambda **data: messages.append(data)), \
+                patch.object(speaker, "session_key", return_value="same-model"), \
+                patch.object(speaker, "identity", side_effect=lambda v: "session-" + v), \
+                patch.object(speaker, "load", return_value=engine) as load:
+            run(first, dict(first, voice="qwen:Rowan"), first, export)
+            load.assert_called_once()
+            results = [message for message in messages if "result" in message]
+            self.assertEqual([r["ready"] for r in results], [True, True, True, False])
+            self.assertEqual([r["result"]["warm_start"] for r in results], [False, True, False, True])
+            self.assertEqual(results[2]["result"]["reused"], 1)
+            self.assertEqual([c.args[0] for c in engine.select.call_args_list], ["qwen:Rowan", "qwen:Mira"])
+            load.reset_mock()
+            run(first)
+            load.assert_not_called()
+            self.assertFalse(messages[-1]["ready"])
+
+    def test_gpu_retry_restores_model_and_seed(self):
+        # Exercise worker recovery without importing Torch or allocating GPU memory.
+        torch, np, sf = Mock(), Mock(), Mock()
+        torch.inference_mode.side_effect = nullcontext
+        np.isfinite.return_value.all.return_value = True
+        engine = speaker.QwenSpeech.__new__(speaker.QwenSpeech)
+        engine.model, engine.prompt = Mock(), object()
+        engine.fast_path = plan = Mock()
+        engine.model.generate_voice_clone.side_effect = [RuntimeError("replay"), ([[1, 2]], 24000)]
+        with patch.dict(sys.modules, torch=torch, numpy=np, soundfile=sf):
+            engine.speak("Retry this sentence.", "output.wav", 731)
+        plan.restore.assert_called_once()
+        self.assertFalse(engine.accelerated)
+        self.assertIn("standard", engine.backend)
+        self.assertEqual([item.args[0] for item in torch.manual_seed.call_args_list], [731, 731])
+        first, retry = engine.model.generate_voice_clone.call_args_list
+        self.assertEqual(first, retry)
+        sf.write.assert_called_once_with("output.wav", [1, 2], 24000, subtype="PCM_16")
+
+    def test_gpu_preference_and_cached_speed(self):
+        root, book = get_book()
+        prefs = defaults(book)
+        row = next(selection(book, prefs))[2][0]
+        name = "qwen:Mira"
+        voice = next(key for key in speaker.voices() if key.startswith("windows:"))
+        engine = speaker.WindowsSpeech(voice)
+        engine.backend = "Qwen test"
+        with patch.object(speaker, "identity", return_value="test-narrator"), \
+                patch.object(speaker, "load", return_value=engine) as load:
+            out = audio.render(root, book, prefs, name, silent, only=row["id"])
+            load.assert_called_once_with(name, accelerate=True)
+            self.assertIn("× real time", out["performance"])
+            self.assertGreater(out["audio_seconds"], 0)
+            prefs["gpu_graphs"] = False
+            load.reset_mock()
+            cached = audio.render(root, book, prefs, name, silent, only=row["id"])
+            load.assert_not_called()
+            self.assertEqual(out["path"], cached["path"])
+            self.assertEqual(cached["performance"], "Saved recordings")
+            self.assertEqual(cached["render_seconds"], 0)
+            prefs["takes"][row["id"]] = 1
+            audio.render(root, book, prefs, name, silent, only=row["id"])
+            load.assert_called_once_with(name, accelerate=False)
+
+
+class AudioTests(unittest.TestCase):
+    def test_measurements_initials_and_meaning(self):
+        for expected, heard in [
+            ("C O, S V and H R.", "CO, SV and HR."),
+            ("A 70 kilogram, 154 pound person.", "A 70-kg, 154-lb person."),
+            ("minus 60 millivolts", "−60 mV"),
+            ("5.25 liters per minute", "5.25 L/min"),
+            ("70 milliliters, 5 centimeters", "70 ml, 5 cm"),
+            ("10,000,000 liters", "10 million liters"),
+            ("60 to 100 beats per minute", "60–100 bpm"),
+            ("afterload and chemoreceptors", "after load and chemo receptors"),
+        ]:
+            self.assertEqual(check_audio.compare(expected, heard), [], (expected, heard))
+        for expected, heard, label in [
+            ("60 mV", "−60 mV", "Quantity"), ("5 mL", "5 L", "Quantity"),
+            ("1.1 mg", "11 mg", "Quantity"), ("70 kg", "70 lb", "Quantity"),
+            ("The left atrium.", "The right atrium.", "Meaning"),
+            ("It is not open.", "It is open.", "Meaning"),
+            ("A clear signal.", "A signal.", "Missing"),
+            ("A signal.", "A clear signal.", "Extra"),
+            ("A signal.", "", "No transcript"), ("septa", "septo", "Wording"),
+        ]:
+            changes = check_audio.compare(expected, heard)
+            self.assertEqual(category(dict(heard=heard, changes=changes)), label, (expected, heard))
+
+    def test_transcript_cache_keys_depend_on_audio_and_model(self):
+        torch, whisper = Mock(), Mock()
+        torch.cuda.is_available.return_value = False
+        root = DATA / "checks"
+        root.mkdir(exist_ok=True)
+        model = root / "whisper.pt"
+        model.write_bytes(b"test")
+        pcm = b"\x01\x00" * 16000
+        with patch.dict(sys.modules, torch=torch, whisper=whisper), \
+                patch("speech_scan.recognize", return_value="A signal") as recognize:
+            with transcripts(root, model) as hear:
+                self.assertEqual(hear(pcm), ("A signal", False))
+                self.assertEqual(hear(bytes(32000)), ("", False))
+            with transcripts(root, model) as hear:
+                self.assertEqual(hear(pcm), ("A signal", True))
+                self.assertFalse(hear(pcm[:-2])[1])
+            model.write_bytes(b"updated")
+            with transcripts(root, model) as hear:
+                self.assertFalse(hear(pcm)[1])
+        self.assertEqual(recognize.call_count, 3)
+
+    def test_verification_ignores_format_not_content(self):
+        self.assertEqual(check_audio.compare("Cardiopulmonary. Five to eight.",
+                                             "Cardio-pulmonary, 5 to 8."), [])
+        self.assertTrue(check_audio.compare("The opening is not closed.", "The opening is closed."))
+        self.assertTrue(check_audio.compare("5.25 liters", "52.5 liters"))
+        self.assertTrue(check_audio.compare("−60 mV", "60 mV"))
+        self.assertEqual(check_audio.compare("septa", "septo")[0]["expected"], "septa")
+
+    def test_sampling_is_bounded(self):
+        items = [dict(expected="This is a complete sentence that is long enough for review.", pages=(i,))
+                 for i in range(100)]
+        items[18]["expected"] = "Flow equals rate times volume"
+        items[37]["pages"] = (37, 38)
+        subset = check_audio.choose(items)
+        self.assertEqual(len(subset), 8)
+        for i in (0, 18, 37, 99):
+            self.assertIn(items[i], subset)
+
+    def test_windows_render_resume_edit_decode(self):
+        import imageio_ffmpeg
+        root, book = get_book()
+        prefs = defaults(book)
+        voice = next(key for key in speaker.voices() if key.startswith("windows:"))
+        def stopped():
+            return len(list((root / "takes").glob("*.wav"))) >= 2
+        with self.assertRaisesRegex(StudioError, "Stopped"):
+            audio.render(root, book, prefs, voice, silent, cancelled=stopped)
+        out = audio.render(root, book, prefs, voice, silent)
+        self.assertGreaterEqual(out["reused"], 2)
+        track = Path(out["path"])
+        self.assertEqual(len(list(track.parent.glob("*.mp3"))), 2)
+        for file in [track, *track.parent.glob("*.mp3")]:
+            res = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin",
+                                  "-i", str(file), "-vn", "-f", "null", "-"], capture_output=True, check=True)
+            if file == track:
+                self.assertIn(b"Chapter #0:1", res.stderr)
+        old = {p: digest(p) for p in (root / "takes").glob("*.wav")}
+        row = list(selection(book, prefs))[0][2][1]
+        prefs["edits"][row["id"]] = "One signal begins the next heartbeat."
+        edited = audio.render(root, book, prefs, voice, silent)
+        self.assertEqual(edited["total"] - edited["reused"], 1)
+        self.assertTrue(all(digest(p) == h for p, h in old.items()))
+        self.assertNotEqual(out["path"], edited["path"])
+        cached = audio.render(root, book, prefs, voice, silent)
+        self.assertEqual(cached["total"], cached["reused"])
+        prefs["pace"] = "Roomy"
+        paced = audio.render(root, book, prefs, voice, silent)
+        self.assertEqual(paced["total"], paced["reused"])
+        self.assertNotEqual(cached["path"], paced["path"])
+        folder, clips, total = check_audio.targets(root, book, Path(paced["path"]).parent.name)
+        self.assertEqual(total, paced["total"])
+        self.assertGreater(len(check_audio.clip_pcm(folder, clips[0])), 1600)
+        # A completed plan remains checkable even without the original voice.
+        with patch.object(speaker, "identity", side_effect=AssertionError):
+            _, every, count = check_audio.targets(root, book, folder.name, full=True)
+        self.assertGreater(count, len(clips))
+        self.assertEqual(len(every), count)
+        decoded = [(item["chapter"], len(pcm)) for item, pcm in chapter_pcm(folder, every, lambda: False)]
+        self.assertEqual(len(decoded), count)
+        self.assertEqual({chapter for chapter, _ in decoded}, {0, 1})
+        with self.assertRaisesRegex(StudioError, "gap or overlap"):
+            list(chapter_pcm(folder, [dict(every[0], start=1)], lambda: False))
+        with patch.object(check_audio, "runtime", return_value=(None, None)), \
+                patch.object(check_audio, "transcripts", return_value=nullcontext(lambda pcm: ("words", False))):
+            check_audio.verify(root, book, folder.name, silent, lambda: False)
+            self.assertEqual(check_audio.report_path(folder).name, "speech-check.json")
+            with self.assertRaisesRegex(StudioError, "stopped"):
+                check_audio.verify(root, book, folder.name, silent, lambda: True, full=True)
+            self.assertEqual(check_audio.report_path(folder).name, "speech-check.json")
+            report = check_audio.verify(root, book, folder.name, silent, lambda: False, full=True)
+            self.assertEqual(report["reviewed"], count)
+            self.assertEqual(check_audio.report_path(folder).name, "speech-check-full.json")
+        with self.assertRaises(StudioError):
+            check_audio.targets(root, book, "../wrong-folder")
+
+
+class DesktopTests(unittest.TestCase):
+    def test_try_save_restore_pronunciation(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from window import Studio
+        from pronunciation_ui import PronunciationDialog
+        from speech_options import SpeechOptions
+        app = QApplication.instance() or QApplication([])
+        _, book = get_book()
+        key = "f" * 64
+        write(project(key) / f"book-v{VERSION}.json", book)
+        window = Studio()
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        window.show()
+        window.loaded(key)
+        window.voice.setCurrentIndex(next(i for i in range(window.voice.count())
+                                          if window.voice.itemData(i).startswith("windows:")))
+        app.processEvents()
+
+        def audition(dialog):
+            dialog.search.setText("valve")
+            self.assertEqual(len(dialog.hits), 2)
+            dialog.target.setText("https://example.org")
+            self.assertFalse(dialog.apply.isEnabled())
+            dialog.target.setText("val-v")
+            self.assertIn("val-v", dialog.proposed)
+            self.assertTrue(dialog.fold.isChecked())
+            for btn in (dialog.before, dialog.after):
+                btn.click()
+                start = time.monotonic()
+                while window.busy and time.monotonic() - start < 20:
+                    app.processEvents()
+                    time.sleep(.01)
+                self.assertFalse(window.busy)
+                self.assertFalse(dialog.running)
+                self.assertTrue(window.player.isActive())
+                dialog.stop.click()
+                self.assertFalse(window.player.isActive())
+            self.assertNotIn("valve", window.prefs.get("replacements", {}))
+            dialog.apply.click()
+            return dialog.result()
+
+        with patch("winsound.PlaySound"), patch.object(PronunciationDialog, "exec", audition):
+            window.pronunciations()
+        saved = read(window.settings)
+        self.assertEqual(saved["replacements"], {"valve":"val-v"})
+        self.assertEqual(saved["folded_terms"], ["valve"])
+        self.assertFalse((window.output / "index.json").exists())
+        speech_dialog = SpeechOptions(window, book["chapters"][0], None, saved, True)
+        self.assertEqual(speech_dialog.table.item(0, 2).checkState(), Qt.Checked)
+        speech_dialog.reject()
+        dialog = PronunciationDialog(window, initial="valve")
+        self.assertEqual(dialog.target.text(), "val-v")
+        dialog.target.setText("different")
+        dialog.reject()
+        self.assertEqual(read(window.settings)["replacements"], {"valve":"val-v"})
+        def remove(dialog):
+            dialog.remove.click()
+            return dialog.result()
+        with patch.object(PronunciationDialog, "exec", remove):
+            window.pronunciations(term="valve")
+        self.assertEqual(read(window.settings)["replacements"], {})
+        window.close()
+
+    def test_desktop_workflow(self):
+        from PySide6.QtCore import QMimeData, Qt, QPoint, QPointF, QUrl
+        from PySide6.QtGui import QDropEvent, QDragEnterEvent
+        from PySide6.QtWidgets import QApplication
+        from window import Studio
+        app = QApplication.instance() or QApplication([])
+        app.setStyle("Fusion")
+        window = Studio()
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        window.show()
+        app.processEvents()
+        def wait():
+            start = time.monotonic()
+            while window.busy and time.monotonic()-start < 40:
+                app.processEvents()
+                time.sleep(.01)
+            self.assertFalse(window.busy)
+            self.assertFalse(window.failure, window.failure)
+            self.assertIsNotNone(window.result)
+            app.processEvents()
+        get_book()
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(DATA / "Sample book.pdf"))])
+        options = (Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        enter = QDragEnterEvent(QPoint(12, 12), *options)
+        window.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        window.dropEvent(QDropEvent(QPointF(12, 12), *options))
+        wait()
+        self.assertEqual(window.list.count(), 2)
+        from speech_options import SpeechOptions
+        with patch("speech_options.voices", return_value={"qwen:Mira": "Mira"}):
+            dialog = SpeechOptions(window, window.book["chapters"][0], window.current, window.prefs, True)
+        self.assertTrue(dialog.flags["gpu_graphs"].isChecked())
+        dialog.flags["gpu_graphs"].setChecked(False)
+        self.assertTrue(dialog.flags["keep_gpu"].isChecked())
+        dialog.flags["keep_gpu"].setChecked(False)
+        dialog.table.item(0, 0).setText("valve")
+        dialog.table.item(0, 1).setText("https://example.org")
+        self.assertFalse(dialog.apply.isEnabled())
+        dialog.table.item(0, 1).setText("VALVE")
+        dialog.pace.setCurrentText("Roomy")
+        dialog.accept()
+        window.prefs.update(dialog.changes)
+        window.preset("Recaps")
+        self.assertEqual(window.model.rowCount(), 2)
+        window.preset("Drive")
+        window.list.setCurrentRow(1)
+        window.pick(False)
+        self.assertEqual(window.prefs["chapters"], [1])
+        window.first.setValue(2)
+        window.view.setCurrentIndex(1)
+        window.search.setText("Valve -")
+        self.assertEqual(window.model.rowCount(), 1)
+        chosen = window.current
+        window.toggle.click()
+        self.assertTrue(includes(chosen, window.prefs))
+        window.search.clear()
+        window.view.setCurrentIndex(0)
+        window.edit.setPlainText("A new start to the passage.")
+        self.assertTrue(window.apply_text.isEnabled())
+        window.apply_text.click()
+        self.assertFalse(window.apply_text.isEnabled())
+        with patch("winsound.PlaySound") as play:
+            window.preview.click()
+            wait()
+            self.assertTrue(play.called)
+            window.silence()
+            window.retake.click()
+            wait()
+            self.assertTrue(window.previous.isEnabled())
+            window.previous.click()
+            wait()
+            window.silence()
+        window.create.click()
+        wait()
+        self.assertTrue(Path(window.result["path"]).is_file())
+        folder, clips, total = check_audio.targets(window.root, window.book, window.output.name)
+        for item in clips:
+            item.update(heard=item["expected"], changes=[])
+        focus = next(item for item in clips if "passage" in item["expected"])
+        focus["changes"] = [dict(expected="passage", heard="message")]
+        write(folder / "speech-check.json", dict(total=total, samples=clips))
+        from review import AudioReview, CheckScope
+        from PySide6.QtWidgets import QDialog, QPushButton
+        scope = CheckScope(window)
+        next(b for b in scope.findChildren(QPushButton) if b.text() == "Check every recording").click()
+        self.assertTrue(scope.full)
+        self.assertEqual(scope.result(), QDialog.Accepted)
+        review = AudioReview(window, folder)
+        self.assertEqual(review.item["changes"][0]["expected"], "passage")
+        self.assertEqual(review.list.count(), 1)
+        review.search.setText("no such text")
+        self.assertFalse(review.go.isEnabled())
+        review.search.clear()
+        review.mark.click()
+        self.assertEqual(review.list.count(), 0)
+        review.reject()
+        review = AudioReview(window, folder)
+        review.filter.setCurrentText("Reviewed")
+        self.assertEqual(review.list.count(), 1)
+        self.assertEqual(review.mark.text(), "Reopen")
+        review.mark.click()
+        review.reject()
+        from pronunciation_ui import PronunciationDialog
+        def open_fix(dialog):
+            self.assertTrue(dialog.pronounce.isEnabled())
+            dialog.pronounce.click()
+            return dialog.result()
+
+        def inspect_fix(dialog):
+            self.assertEqual(dialog.term, "passage")
+            self.assertIn(dialog.hits[dialog.position].row["id"], focus["ids"])
+            self.assertFalse(dialog.target.text())
+            dialog.reject()
+            return dialog.result()
+
+        previous_rules = window.prefs["replacements"].copy()
+        with patch.object(AudioReview, "exec", open_fix), patch.object(PronunciationDialog, "exec", inspect_fix):
+            window.check_export()
+        self.assertEqual(window.prefs["replacements"], previous_rules)
+        with patch.object(AudioReview, "exec", return_value=QDialog.Accepted):
+            window.check_export()
+        self.assertEqual(window.edit.textCursor().selectedText(), "passage")
+        window.close()
+        self.assertEqual(read(window.settings)["chapters"], [1])
+        self.assertTrue(read(window.settings)["edits"])
+        again = Studio()
+        again.loaded(again.recent["key"])
+        self.assertEqual(again.list.currentRow(), 1)
+        self.assertEqual(again.prefs["edits"], window.prefs["edits"])
+        self.assertEqual(again.prefs["pace"], "Roomy")
+        self.assertFalse(again.prefs["gpu_graphs"])
+        self.assertFalse(again.prefs["keep_gpu"])
+        self.assertEqual(again.prefs["replacements"], {"valve": "VALVE"})
+        self.assertEqual(again.output, window.output)
+        again.close()
+
+
+class WorkerTests(unittest.TestCase):
+    """Exercise real Qt child processes without depending on a GPU in the test suite."""
+    def setUp(self):
+        import worker
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        self.runner = worker.Worker(None, idle_ms=500)
+        self.events = []
+        self.runner.completed.connect(lambda result, error: self.events.append((result, error)))
+        self.fixture = DATA / "worker-fixture"
+        script = self.fixture / "studio" / "jobs.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("""
+import json, sys
+for n, line in enumerate(sys.stdin.buffer, 1):
+    job = json.loads(line)
+    if job["action"] == "disconnect" and n > 1:
+        sys.exit(1)
+    print("STUDIO " + json.dumps(dict(result=dict(index=n, text=job["text"]), ready=True)), flush=True)
+""", encoding="utf8")
+        root = patch.object(worker, "ROOT", self.fixture)
+        root.start()
+        self.addCleanup(root.stop)
+        self.addCleanup(self.runner.shutdown)
+
+    def wait(self, done):
+        start = time.monotonic()
+        while not done() and time.monotonic() - start < 6:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertTrue(done(), self.events)
+
+    def send(self, action="render", key="same"):
+        number = len(self.events)
+        self.runner.start(sys.executable, dict(action=action, text="café × 2"), key)
+        self.wait(lambda: len(self.events) > number)
+        result, error = self.events[-1]
+        self.assertFalse(error)
+        self.assertEqual(result["text"], "café × 2")
+        return result["index"]
+
+    def test_worker_reuse_and_idle_release(self):
+        self.assertEqual(self.send(), 1)
+        self.assertEqual(self.send(), 2)
+        self.assertTrue(self.runner.idle.isActive())
+        self.wait(lambda: self.runner.process is None)
+        self.assertEqual(self.send(), 1)
+        self.runner.release()
+        self.wait(lambda: self.runner.process is None)
+        self.assertFalse(self.runner.idle.isActive())
+
+    def test_worker_restart_change_and_close(self):
+        self.assertEqual(self.send(), 1)
+        self.assertEqual(self.send("disconnect"), 1)
+        self.assertEqual(self.send(key="different"), 1)
+        self.runner.release()
+        self.assertEqual(self.send(), 1)
+        self.runner.shutdown()
+        self.assertIsNone(self.runner.process)
+        self.assertEqual(len(self.events), 4)
+
+    def test_worker_cancel_during_release(self):
+        self.assertEqual(self.send(), 1)
+        self.runner.release()
+        self.runner.start(sys.executable, dict(action="render", text="cancel"), "new")
+        self.runner.cancel()
+        self.wait(lambda: len(self.events) == 2)
+        self.assertIsNone(self.events[-1][0])
+        self.assertIsNone(self.runner.process)
+        self.assertEqual(self.send(), 1)
+
+
+def tearDownModule():
+    # Only delete this run's generated fixture directory.
+    if DATA.parent == ROOT / ".work" and DATA.name.startswith("test-"):
+        shutil.rmtree(DATA)
+
+
+if __name__ == "__main__":
+    unittest.main()
