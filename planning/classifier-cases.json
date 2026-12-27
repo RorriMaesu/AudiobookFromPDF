@@ -1,0 +1,128 @@
+[
+  {
+    "id": 1,
+    "heading": "Term bank",
+    "excerpt": "abduction — motion away from the midline. adduction — motion toward it. flexion — reduction in joint angle.",
+    "position": "back",
+    "expected": "glossary"
+  },
+  {
+    "id": 2,
+    "heading": "How joints move",
+    "excerpt": "Abduction means moving a limb away from the body's midline. Now try raising one arm to your side. Your shoulder is doing just that.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 3,
+    "heading": "Try it online",
+    "excerpt": "Open the interactive diagram at https://example.org/lungs. Drag the slider. Which lung changes most?",
+    "position": "body",
+    "expected": "web_activity"
+  },
+  {
+    "id": 4,
+    "heading": "The heart",
+    "excerpt": "The next contraction starts before the pressure returns to baseline. That difference is called the pulse pressure.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 5,
+    "heading": "What to remember",
+    "excerpt": "This chapter followed a signal from a receptor to the spinal cord. We saw how a reflex can begin before conscious awareness.",
+    "position": "back",
+    "expected": "recap"
+  },
+  {
+    "id": 6,
+    "heading": "Check your learning",
+    "excerpt": "1. Which vessel leaves the right ventricle? A. Aorta. B. Pulmonary trunk. 2. What closes first?",
+    "position": "back",
+    "expected": "quiz"
+  },
+  {
+    "id": 7,
+    "heading": "Further reading",
+    "excerpt": "1. Jones, K. (2019). An atlas of movement. Example Press. 2. Smith, A. (2020). Joints in motion. Example Books.",
+    "position": "back",
+    "expected": "references"
+  },
+  {
+    "id": 8,
+    "heading": "Connections",
+    "excerpt": "A hyperlink between two online articles is one way to picture a connection. A synapse, however, is a biological junction.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 9,
+    "heading": "Notes from the lab",
+    "excerpt": "What if every cell in your body contracted at once? Fortunately, nerve signals help coordinate which fibers contract and when.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 10,
+    "heading": "Key terms in context",
+    "excerpt": "The terms medial and lateral describe locations relative to the midline. The nose is medial to the eyes. These relationships help clinicians describe injuries.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 11,
+    "heading": "In brief",
+    "excerpt": "The kidneys filter fluid and return useful solutes to the blood. Changes in water reabsorption help stabilize blood volume.",
+    "position": "back",
+    "expected": "recap"
+  },
+  {
+    "id": 12,
+    "heading": "Vocabulary",
+    "excerpt": "axon: outgoing process. dendrite: receptive process. myelin: insulating sheath. synapse: point of communication.",
+    "position": "back",
+    "expected": "glossary"
+  },
+  {
+    "id": 13,
+    "heading": "Media",
+    "excerpt": "Scan the code to watch the animation. Select the left kidney and then press play. Which vessel lights up?",
+    "position": "body",
+    "expected": "web_activity"
+  },
+  {
+    "id": 14,
+    "heading": "Apply the concepts",
+    "excerpt": "12. Predict the effect of exercise on heart rate. 13. Why does the change occur?",
+    "position": "back",
+    "expected": "quiz"
+  },
+  {
+    "id": 15,
+    "heading": "Evidence",
+    "excerpt": "In a 2020 report, researchers recorded pressure changes. An increase in pressure alone does not tell us which vessel was involved.",
+    "position": "body",
+    "expected": "lesson"
+  },
+  {
+    "id": 16,
+    "heading": "Words to know",
+    "excerpt": "membrane — thin barrier; metabolism — chemical processes; organ — cooperating tissues.",
+    "position": "back",
+    "expected": "glossary"
+  },
+  {
+    "id": 17,
+    "heading": "Summary",
+    "excerpt": "1. What is the role of a ribosome? 2. Where would you find a nucleus? 3. Compare active and passive transport.",
+    "position": "back",
+    "expected": "quiz"
+  },
+  {
+    "id": 18,
+    "heading": "Blood flow",
+    "excerpt": "The path from the heart to the lungs is called the pulmonary circuit. Additional reading is available at https://example.org/resources.",
+    "position": "body",
+    "expected": "lesson"
+  }
+]

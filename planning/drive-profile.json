@@ -1,0 +1,51 @@
+{
+  "formatVersion": 1,
+  "profile": "Drive",
+  "scope": "textbook",
+  "defaults": {
+    "allChapters": true,
+    "autoStartAfterSetup": true,
+    "backgroundPlayback": false,
+    "voice": "last-approved",
+    "output": [
+      "m4b",
+      "optional-chapter-mp3"
+    ]
+  },
+  "policy": {
+    "body": "keep",
+    "inlineDefinition": "keep",
+    "intro": "keep",
+    "chapterSummary": "keep",
+    "heading": "speak-once",
+    "keyTerms": "exclude-reversible",
+    "interactiveQuestion": "exclude-reversible",
+    "reviewQuestion": "exclude-reversible",
+    "criticalThinkingQuestion": "exclude-reversible",
+    "webInstruction": "exclude-sentence",
+    "mixedCallout": "split-keep-explanation",
+    "rawAddress": "mask-always",
+    "linkedVisibleWords": "keep",
+    "runningFurniture": "exclude-when-confirmed",
+    "bibliography": "exclude-reversible",
+    "index": "exclude-reversible",
+    "ambiguous": "keep-mask-urls-and-flag",
+    "unreadable": "record-gap-continue-other-chapters"
+  },
+  "limits": {
+    "maxParallelGpuModels": 1,
+    "contextTokens": 4096,
+    "maxWarmInferenceSeconds": 30,
+    "maxUncertainTemplates": 64,
+    "maxStructuredOutputTokens": 32,
+    "maxAgentToolCalls": 0
+  },
+  "guardrails": [
+    "no silent rewrite",
+    "no browser or model tool calls",
+    "never drop a chapter on one ambiguous signal",
+    "restrict every exclusion to traceable source spans",
+    "no raw addresses in final spoken string",
+    "never mark unresolved essential gaps complete"
+  ]
+}

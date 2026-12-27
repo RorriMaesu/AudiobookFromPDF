@@ -1,0 +1,20 @@
+{
+  "protocol": "1.0",
+  "op": "render",
+  "requestId": "req-demo-002",
+  "editionId": "ed-demo-01",
+  "groupId": "grp-demo-02",
+  "groupRevision": 3,
+  "expectedSelectionVersion": 1,
+  "packId": "local-qwen3-tts-12hz-1.7b-base-pinned",
+  "voiceVersionId": "evening-v1",
+  "referenceHandle": "approved-anchor-01",
+  "language": "English",
+  "spokenText": "\"You left the door open,\" she said. \"I know,\" I whispered. \"I wanted to find out who kept closing it.\"",
+  "seed": 105,
+  "controls": {
+    "max_new_tokens": 360
+  },
+  "deadlineSeconds": 180,
+  "outputHandle": "staging-req-demo-002"
+}

@@ -1,0 +1,100 @@
+{
+  "test": "RTX 5060 Ti 16 GB, text only, 4096 context, forced single-label classification, one passage at a time",
+  "source": "OpenStax, Anatomy and Physiology 2e, 2026 Rice University. Access for free at openstax.org. https://openstax.org/books/anatomy-and-physiology-2e/pages/1-introduction",
+  "pilot": {
+    "sectionCounts": {
+      "pages": 1347,
+      "outline": 409,
+      "totals": {
+        "core": 417599,
+        "activity": 9828,
+        "terms": 55928,
+        "recap": 36984,
+        "webquiz": 8606,
+        "reviewquiz": 21261,
+        "critical": 7603,
+        "opening": 516,
+        "removedUrlTokens": 7
+      },
+      "callouts": 187,
+      "cross": 8,
+      "candidates": 20,
+      "urlRows": 326,
+      "marginLines": 2924
+    }
+  },
+  "benchmarks": [
+    {
+      "checkpoint": "Qwen3.5-2b Q4_K_M",
+      "deviceBaselineMiB": 1303,
+      "maxSampledDeviceMiB": 3250,
+      "textbook": {
+        "cases": 112,
+        "labelMatches": 63,
+        "policyMatches": 104,
+        "seconds": 2.8688,
+        "breakdown": {
+          "glossary to glossary": 20,
+          "recap to uncertain": 24,
+          "quiz to quiz": 28,
+          "recap to recap": 1,
+          "glossary to uncertain": 8,
+          "recap to lesson": 3,
+          "lesson to lesson": 14,
+          "lesson to uncertain": 14
+        }
+      },
+      "originalCases": {
+        "cases": 18,
+        "labelMatches": 10,
+        "policyMatches": 15,
+        "seconds": 0.5453,
+        "breakdown": {
+          "glossary to glossary": 3,
+          "lesson to uncertain": 3,
+          "web_activity to web_activity": 2,
+          "recap to lesson": 1,
+          "quiz to quiz": 1,
+          "references to references": 1,
+          "lesson to lesson": 3,
+          "recap to uncertain": 1,
+          "quiz to uncertain": 1,
+          "quiz to lesson": 1,
+          "lesson to web_activity": 1
+        }
+      }
+    },
+    {
+      "checkpoint": "Qwen3.5-4b Q4_K_M",
+      "deviceBaselineMiB": 1327,
+      "maxSampledDeviceMiB": 4650,
+      "textbook": {
+        "cases": 112,
+        "labelMatches": 84,
+        "policyMatches": 112,
+        "seconds": 6.0749,
+        "breakdown": {
+          "glossary to glossary": 28,
+          "recap to lesson": 28,
+          "quiz to quiz": 28,
+          "lesson to lesson": 28
+        }
+      },
+      "originalCases": {
+        "cases": 18,
+        "labelMatches": 17,
+        "policyMatches": 18,
+        "seconds": 0.8988,
+        "breakdown": {
+          "glossary to glossary": 3,
+          "lesson to lesson": 7,
+          "web_activity to web_activity": 2,
+          "recap to recap": 1,
+          "quiz to quiz": 3,
+          "references to references": 1,
+          "recap to lesson": 1
+        }
+      }
+    }
+  ]
+}
