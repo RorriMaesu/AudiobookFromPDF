@@ -6,11 +6,21 @@
 
 Windows desktop &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; Local ACE-Step 1.5 music &nbsp; · &nbsp; Auto-balanced MP3, M4B & FLAC
 
-[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
+[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Listen to Chapter 13 example](examples/README.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
 
 </div>
 
 ![Windows desktop alpha showing the script editor and chapter selection for an original demonstration PDF.](docs/screens/desktop.png)
+
+## Listen to a real generated audiobook example
+
+Hear **AudiobookFromPDF** in action on Chapter 13 (*Anatomy of the Nervous System*) of OpenStax *Anatomy and Physiology 2e*, generated 100% locally with **Mira (Qwen3-TTS 1.7B GPU)** and **ACE-Step 1.5 XL Turbo** (*Focus Study* auto-ducked background music, −19.2 LUFS):
+
+- **Quick 2-minute sample (MP3 · 2.0 MB):** [examples/chapter13-nervous-system-sample.mp3](examples/chapter13-nervous-system-sample.mp3) *(open and click **View raw** to play in your browser)*
+- **Full 1 hr 37 min Chapter 13 Audiobook (M4B with 6 chapter markers, 192 kbps MP3 & VTT/SRT transcripts):** [Download from GitHub Releases (`example-chapter13`)](https://github.com/RorriMaesu/AudiobookFromPDF/releases/tag/example-chapter13)
+- Details, measured audio stats, and CC BY-NC-SA 4.0 OpenStax attribution: [examples/README.md](examples/README.md) *(Access for free at [openstax.org](https://openstax.org/details/books/anatomy-and-physiology-2e))*
+
+---
 
 On page 50 of our anatomy textbook, the glossary ends halfway down the page. The chapter recap begins right underneath it. Skip that whole page and you miss the recap. Read it all and your drive turns into a dictionary recital.
 
