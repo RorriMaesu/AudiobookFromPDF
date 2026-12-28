@@ -2,7 +2,8 @@
 from pathlib import Path
 import sys
 
-from storage import DATA, StudioError, digest, read, safe
+import storage
+from storage import StudioError, digest, read, safe
 
 TOKENS = r"SOFTWARE\Microsoft\Speech\Voices\Tokens"
 TRANSCRIPT = ("The rain had stopped by morning. Beyond the last row of houses, "
@@ -21,38 +22,41 @@ def voices():
                 result["windows:" + name] = f"{label}   ·   Windows"
     except OSError:
         pass
-    config = read(DATA / "qwen.json", {})
+    config = read(storage.DATA / "qwen.json", {})
     if config.get("portable"):
         root = Path(config["portable"])
         if (executable("qwen:Mira").is_file() and
                 (model_path(root) / "model.safetensors").is_file() and
                 (root / "ComfyUI/custom_nodes/ComfyUI-Qwen-TTS/qwen_tts").is_dir()):
             for name in ("Mira", "Rowan"):
-                if safe(DATA / "voices" / (name + ".wav")).is_file():
+                if safe(storage.DATA / "voices" / (name + ".wav")).is_file():
                     result["qwen:" + name] = f"{name}   ·   Qwen 3 GPU"
     return result
 
 
 def executable(voice):
     if voice.startswith("qwen:"):
-        return Path(read(DATA / "qwen.json")["portable"]) / "python_embeded/python.exe"
+        return Path(read(storage.DATA / "qwen.json")["portable"]) / "python_embeded/python.exe"
     return Path(sys.executable)
 
 
 def model_path(root):
+    managed = storage.MODELS_DIR / "qwen-tts" / "Qwen3-TTS-12Hz-1.7B-Base"
+    if (managed / "model.safetensors").is_file():
+        return managed
     return root / "ComfyUI/models/qwen-tts/Qwen3-TTS-12Hz-1.7B-Base"
 
 
 def anchor(voice):
     if voice not in {"qwen:Mira", "qwen:Rowan"}:
         raise StudioError("Choose an installed narrator.")
-    return safe(DATA / "voices" / (voice.split(":")[1] + ".wav"))
+    return safe(storage.DATA / "voices" / (voice.split(":")[1] + ".wav"))
 
 
 def identity(voice):
     if not voice.startswith("qwen:"):
         return "sapi-1:" + voice
-    model = model_path(Path(read(DATA / "qwen.json")["portable"])) / "model.safetensors"
+    model = model_path(Path(read(storage.DATA / "qwen.json")["portable"])) / "model.safetensors"
     return f"qwen-1:{voice}:{model.stat().st_mtime_ns}:{digest(anchor(voice))}"
 
 
@@ -66,7 +70,7 @@ def session_key(job):
             and (job.get("mix_music") or (job.get("only") is None and music_cfg.get("enabled")))):
         # Retire any resident Qwen worker before an ACE-Step 1.5 GPU run so VRAM never collides.
         return None
-    root = Path(read(DATA / "qwen.json")["portable"])
+    root = Path(read(storage.DATA / "qwen.json")["portable"])
     model = (model_path(root) / "model.safetensors").resolve()
     stat = model.stat()
     return (job["key"], str(root.resolve()), str(model), stat.st_size, stat.st_mtime_ns,
@@ -95,7 +99,7 @@ class WindowsSpeech:
 
 class QwenSpeech:
     def __init__(self, name, accelerate=True):
-        root = Path(read(DATA / "qwen.json")["portable"])
+        root = Path(read(storage.DATA / "qwen.json")["portable"])
         sys.path.insert(0, str(root / "ComfyUI/custom_nodes/ComfyUI-Qwen-TTS"))
         import torch
         if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 8 * 2**30:

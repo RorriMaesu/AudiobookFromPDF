@@ -4,11 +4,20 @@ This first working build turns digital PDFs into audio. It opens in a Windows de
 
 ## Open the app
 
-On a configured PC, double-click **Start-Studio.cmd** (or run the portable `dist\AudiobookFromPDF\AudiobookFromPDF.exe` built by `packaging\Build-Windows.ps1`). You can drop a PDF on the window, use **Open PDF** (`Ctrl+O`), or pick any recent project under **Continue editing** (**Library** returns to this screen anytime).
+Run **`AudiobookFromPDF-Setup.exe`** to install to any drive or folder without administrator permissions, extract **`AudiobookFromPDF-Portable-win-x64.zip`** for a self-contained portable folder, or double-click **Start-Studio.cmd** from a source checkout. Drop a PDF onto the window, use **Open PDF** (`Ctrl+O`), or pick any recent project under **Continue editing** (**Library** returns to this screen anytime).
 
-### First setup on a new PC
+### First-run storage choice & in-app model downloads
 
-Use a non-system drive with room for audio. Open PowerShell in the repository folder on the data drive and run the turnkey setup script once:
+On first launch without a pre-configured folder, the **Welcome Storage Wizard** lists every local drive with available free space so non-technical users can pick where books, exports, and downloaded AI models live (preferring a roomy non-system drive when present, while working cleanly on single-drive `C:` laptops and read-only `Program Files` installs).
+
+Open **Models & storage** in the top bar anytime to:
+- **Download AI Models:** Choose any models folder and download optional local GPU packs (**Whisper `small.en`**, **ACE-Step 1.5 Turbo**, **ACE-Step 1.5 XL Turbo**, **Qwen3-TTS 1.7B**) with HTTP `Range` pause/resume, SHA-256 verification, and safe managed removal. Windows voices, Ambient Synth music, and FFmpeg mastering are built-in and ready immediately with zero downloads.
+- **Local AI Status:** Inspect all detected engines and optionally link an existing ComfyUI portable folder read-only without duplicating multi-gigabyte weights.
+- **Storage and Diagnostics:** Move your books library or AI models folder to another drive with byte-size verification, clean temporary/preview files, inspect privacy-redacted worker logs (`logs/studio.log`), or copy a one-click diagnostic summary.
+
+### First setup from source on a new PC
+
+Open PowerShell in the repository folder and run the turnkey setup script once:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1
@@ -16,15 +25,18 @@ powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1
 powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1 -PortableAI "M:\ComfyUI"
 ```
 
-You can also configure or inspect local AI runtimes and clean temporary caches directly inside the app via **Local AI** in the top bar.
-
-### Build a portable Windows executable
+### Build the Windows Setup Wizard (.exe) & Portable ZIP
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\packaging\Build-Windows.ps1
 ```
 
-This creates a self-contained portable folder in `dist\AudiobookFromPDF\` (never unpacking to `C:\`) and verifies startup with `--check`.
+This keeps all build caches off `C:`, trims unused PySide6/transitive modules (~230 MB unpacked, ~90 MB compressed), verifies both `--check` and frozen `--worker` startup, and produces:
+- `dist\AudiobookFromPDF\` — lean standalone desktop folder
+- `dist\AudiobookFromPDF-Portable-win-x64.zip` — portable archive with `portable.flag`
+- `dist\AudiobookFromPDF-Setup.exe` — native Windows WPF Setup Wizard (lets users pick install + library folders, creates Desktop/Start Menu shortcuts, and registers per-user Windows Apps uninstall)
+
+An optional Inno Setup 6 script is also provided at [packaging/AudiobookFromPDF.iss](../packaging/AudiobookFromPDF.iss) for CI/GitHub Releases.
 
 ## Make a listening copy
 
@@ -146,14 +158,15 @@ Set up both synthetic voices as described above. Close other GPU jobs. From the 
 
 - **Background music (`Ctrl+M`):** Automatically detects book mood or lets you choose from six curated instrumental styles (*Focus Study*, *Warm Documentary*, *Cinematic Wonder*, *Suspense Underscore*, *Calm Ambient*, *Warm Lo-Fi Study*), optional per-chapter variation, **ACE-Step 1.5** GPU generation, **Ambient Synth** CPU fallback, or a custom local track. Preview the music alone or **Preview with narrator** to hear the live auto-balanced mix before exporting. See [13-Background-Music.md](13-Background-Music.md) for VRAM architecture and acoustic benchmarks.
 - **Export options (`Ctrl+E`):** Set audiobook title, author, narrator credit, release year, embedded cover artwork (`.jpg`/`.png`) for M4B & MP3, audio bitrates, dry-narration loudness normalization, lossless **FLAC** chapter masters, sample-accurate **WebVTT + SRT** transcripts, and an optional copy destination folder.
-- **Local AI & storage:** Click **Local AI** in the header to link your local portable folder, verify detected voices/models/FFmpeg, inspect disk usage, and safely clean temporary & preview files.
+- **Models & storage:** Click **Models & storage** in the header to choose where models install, download optional AI packs with pause/resume, link an existing ComfyUI portable folder read-only, move your library or models to another drive, clean temporary/preview files, or copy a privacy-redacted diagnostic report.
+- **Keep-awake & crash safety:** Windows sleep is paused automatically while exports or model downloads run, worker `stderr` is logged to `logs/studio.log` with usernames redacted, and uncaught UI errors display a friendly dialog with details instead of closing silently.
 - **Shortcuts (`F1`):** `Ctrl+O` open PDF, `Ctrl+S` save edit, `Ctrl+F` find in chapter, `Ctrl+M` background music, `Ctrl+P` pronunciations, `Ctrl+E` export options, `Ctrl+Enter` create audiobook.
 
 ## Storage and privacy
 
-Application-managed files default to `.local` beside the source. Set `AUDIOBOOK_DATA` to an absolute private folder on another non-system volume to override it. The guard rejects C: and the Windows system drive for these files. Model caches, temporary work and intermediate recordings use that data folder. Windows, installed applications and graphics drivers may maintain their own small caches independently.
+The desktop app stores only a tiny bootstrap pointer (`%LOCALAPPDATA%\AudiobookFromPDF\config.json`, or `studio-config.json` beside the executable in portable mode) pointing to your chosen **Books & exports** (`data_dir`) and **AI models** (`models_dir`) folders. Source checkouts with `.local` continue using `.local` automatically, and `AUDIOBOOK_DATA` / `AUDIOBOOK_MODELS` environment variables override both. Strict path containment keeps all reads and writes inside your chosen folders. Model caches, logs, temporary work and intermediate recordings live inside your chosen data folder.
 
-Each book has a content fingerprint. Its folder contains a versioned extraction snapshot and settings, a take cache and exports. An export includes the script settings and a page-to-recording index. Treat the entire data folder as private. An hour of cached mono PCM at 24 kHz uses about 173 MB before encoded exports. For a long textbook allow tens of gigabytes. Re-encoding an identical plan replaces its encoded files. Changed plans get separate folders. Cache pruning is manual in this build.
+Each book has a content fingerprint. Its folder contains a versioned extraction snapshot and settings, a take cache and exports. An export includes the script settings and a page-to-recording index. Treat the entire data folder as private. An hour of cached mono PCM at 24 kHz uses about 173 MB before encoded exports. For a long textbook allow tens of gigabytes. Re-encoding an identical plan replaces its encoded files. Changed plans get separate folders. You can prune temporary/preview files or move your entire library or AI models folder to a larger drive anytime from **Models & storage → Storage and Diagnostics**.
 
 ## What has been exercised
 

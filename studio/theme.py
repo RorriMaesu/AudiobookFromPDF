@@ -50,6 +50,13 @@ QSlider::groove:horizontal { height:6px; background:#dfe5f2; border-radius:3px; 
 QSlider::sub-page:horizontal { background:#6047db; border-radius:3px; }
 QSlider::handle:horizontal { background:#6047db; width:16px; height:16px; margin:-5px 0; border-radius:8px; }
 QSlider::handle:horizontal:hover { background:#4930c1; }
+QTabWidget::pane { background:#f2f5fb; border:1px solid #dce3f1; border-radius:14px; top:-1px; }
+QTabWidget::tab-bar { left:6px; }
+QTabBar::tab { background:#e7ecf7; color:#3b4f6e; border:1px solid #d5ddee; border-bottom:none;
+    border-top-left-radius:10px; border-top-right-radius:10px; padding:8px 16px; margin-right:4px; font-weight:600; }
+QTabBar::tab:hover { background:#efefff; color:#4930c1; }
+QTabBar::tab:selected { background:#ffffff; color:#6047db; border-color:#dce3f1; }
+QListWidget { background:white; border:1px solid #dce3f1; border-radius:14px; padding:6px; outline:none; }
 """
 
 

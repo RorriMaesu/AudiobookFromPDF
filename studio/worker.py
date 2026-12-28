@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal, Qt
 
+import diagnostics
+import storage
 from storage import DATA, ROOT, safe
 
 
@@ -49,9 +51,13 @@ class Worker(QObject):
         program, _, self.key = self.request
         self.reused_process = False
         proc = self.process = QProcess(self)
-        proc.setWorkingDirectory(str(DATA))
+        proc.setWorkingDirectory(str(storage.DATA))
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("AUDIOBOOK_DATA", str(storage.DATA))
+        env.insert("AUDIOBOOK_MODELS", str(storage.MODELS_DIR))
+        proc.setProcessEnvironment(env)
         proc.readyReadStandardOutput.connect(self._receive)
-        proc.readyReadStandardError.connect(proc.readAllStandardError)
+        proc.readyReadStandardError.connect(self._receive_stderr)
         proc.finished.connect(self._exit)
         proc.errorOccurred.connect(self._failed)
         if getattr(sys, "frozen", False) and Path(program).resolve() == Path(sys.executable).resolve():
@@ -68,6 +74,13 @@ class Worker(QObject):
         payload = json.dumps(self.request[1], separators=(",", ":")).encode("ascii") + b"\n"
         if self.process.write(payload) != len(payload):
             self.process.kill()
+
+    def _receive_stderr(self):
+        if self.process is None:
+            return
+        raw = bytes(self.process.readAllStandardError()).decode("utf8", "replace")
+        if raw:
+            diagnostics.log_worker_stderr(raw)
 
     def _receive(self):
         proc = self.process

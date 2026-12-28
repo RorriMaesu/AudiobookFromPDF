@@ -18,12 +18,21 @@ On page 50 of our anatomy textbook, the glossary ends halfway down the page. The
 
 ## Make your first audiobook
 
-1. Run `powershell -ExecutionPolicy Bypass -File Setup-Windows.ps1` once on a non-system drive (or use the [Windows setup guide](docs/11-Desktop.md)). Open **Start-Studio.cmd** (or build a standalone portable `.exe` with `packaging/Build-Windows.ps1`).
-2. Drop a digital PDF into the window, or reopen any project from the **Continue editing** library. Select chapters and physical PDF pages.
-3. Choose a narrator (Windows voices or local **Qwen3-TTS GPU**) and **Preview**. Inspect **Skipped** passages, edit text, or tune **Pronunciations**.
-4. Open **Background music** (`Ctrl+M`) to enable automatic local music (**ACE-Step 1.5 XL Turbo** on GPU, **Ambient Synth** on CPU, or a custom local track) with automatic mood detection and vocal-preserving audio balancing.
-5. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
-6. Select **Create audiobook** and choose **Show files** when it finishes. Completed recordings and music beds stay cached for instant re-exports.
+1. **Install or run portable on Windows:** Run **`AudiobookFromPDF-Setup.exe`** (or extract **`AudiobookFromPDF-Portable-win-x64.zip`**) built by `packaging\Build-Windows.ps1`, or run `powershell -ExecutionPolicy Bypass -File Setup-Windows.ps1` from source. You choose where the app installs and where your books and AI models live — works on any drive including single-drive `C:` laptops with zero admin permissions.
+2. **Choose your storage & optional AI models:** On first launch, the Welcome Storage Wizard shows every local drive with free space. Open **Models & storage** in the top bar anytime to download optional local GPU packs (**Whisper `small.en`**, **ACE-Step 1.5 Turbo / XL Turbo**, **Qwen3-TTS 1.7B**) directly into your chosen folder with pause/resume and SHA-256 verification, or link an existing ComfyUI portable folder read-only. Windows voices, Ambient Synth music, and FFmpeg mastering work immediately out of the box.
+3. Drop a digital PDF into the window, or reopen any project from the **Continue editing** library. Select chapters and physical PDF pages.
+4. Choose a narrator (Windows voices or local **Qwen3-TTS GPU**) and **Preview**. Inspect **Skipped** passages, edit text, or tune **Pronunciations**.
+5. Open **Background music** (`Ctrl+M`) to enable automatic local music (**ACE-Step 1.5 XL Turbo** on GPU, **Ambient Synth** on CPU, or a custom local track) with automatic mood detection and vocal-preserving audio balancing.
+6. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
+7. Select **Create audiobook** and choose **Show files** when it finishes. Completed recordings and music beds stay cached for instant re-exports, and the app prevents Windows from sleeping mid-export.
+
+## Easy Windows installer, storage choice & in-app model manager
+
+- **Lightweight Windows Setup Wizard (`AudiobookFromPDF-Setup.exe`, ~90 MB) & Portable ZIP:** No multi-gigabyte weights are bundled inside the installer. Choose any drive or folder for the app and a separate drive/folder for your audiobooks and AI models — no administrator rights required, with clean Windows Settings → Apps uninstallation that keeps your library untouched.
+- **First-run Storage Wizard & verified Drive Migration:** Automatically highlights roomy drives while cleanly supporting single-drive `C:` laptops and read-only `Program Files` installs. Move your books library or downloaded AI models to another drive anytime inside **Models & storage → Storage and Diagnostics** with byte-size verification.
+- **In-app AI Model Downloader:** Download optional local models straight into your chosen folder with live MB/s progress, pause/resume (`HTTP Range`), SHA-256 verification, and one-click removal (external linked ComfyUI folders remain strictly read-only).
+
+![Models & storage dialog showing user-chosen model install folder, free disk space, and downloadable local AI packs.](docs/screens/models-manager.png)
 
 ## Automatic local background music & broadcast audio balancing
 
@@ -115,7 +124,7 @@ In the HTML prototype, both narrators read the same original passage based on th
 - Test pronunciations, abbreviations and paragraph breaks over longer listening sessions.
 - Handle scanned pages and books with missing bookmarks. Evaluate a small local classifier for ambiguous sections.
 - Test recurring medical pronunciations and compare flagged passages across narrators.
-- Package an installer after a review of redistribution terms for each dependency and voice.
+- Add code signing and GitHub Releases automation (native Setup Wizard + optional Inno Setup 6 `packaging/AudiobookFromPDF.iss`) after final redistribution review of third-party licenses.
 
 ## Engineering notes
 

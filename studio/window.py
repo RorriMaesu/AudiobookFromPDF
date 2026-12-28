@@ -15,8 +15,10 @@ from storage import ROOT, DATA, StudioError, project, read, write, safe
 from policy import PRESETS, KINDS, defaults, selection, wording, includes, speech
 from reader import VERSION, read_book
 from theme import Banner, STYLE, app_icon
+from power import AwakeGuard
 from speech_options import SpeechOptions
 from worker import Worker
+import diagnostics
 import speaker
 import check_audio
 import medical
@@ -100,6 +102,7 @@ class Studio(QMainWindow):
         self.book = self.prefs = self.current = self.busy = self.output = None
         self.pron_dialog = None
         self.music_dialog = None
+        self.awake = AwakeGuard()
         self.player = QTimer(self, singleShot=True)
         self.player.timeout.connect(self.silence)
         self.save_timer = QTimer(self, singleShot=True)
@@ -122,8 +125,8 @@ class Studio(QMainWindow):
         self.speech_button.hide()
         self.check_button = button("Check audio", self.check_export)
         self.check_button.hide()
-        self.setup_button = button("Local AI", self.setup_local_ai)
-        self.setup_button.setToolTip("Configure local AI models (Qwen3-TTS, ACE-Step 1.5, Whisper) and storage.")
+        self.setup_button = button("Models && storage", self.setup_local_ai)
+        self.setup_button.setToolTip("Download AI models, choose where books and models live, and check diagnostics.")
         self.files = button("Show files", self.reveal)
         self.files.setEnabled(False)
         main.addLayout(line(label("AudiobookFromPDF", "Logo"), label("  /  LISTENING STUDIO", "Tag"),
@@ -931,6 +934,8 @@ class Studio(QMainWindow):
             self.message(str(exc), True)
             return
         self.busy = job
+        self.awake.acquire()
+        diagnostics.info(f"Starting job action={job.get('action')} only={job.get('only') is not None}")
         self.result = self.failure = None
         self.stopping = False
         for btn in (self.open_button, self.library_button, self.music_button,
@@ -976,6 +981,9 @@ class Studio(QMainWindow):
         self.message("Stopping after the current operation…")
 
     def completed(self, result, error):
+        self.awake.release()
+        if error:
+            diagnostics.error(f"Job failed: {error}")
         self.result, self.failure = result, error
         job, self.busy = self.busy, None
         self.stack.setEnabled(True)
@@ -1045,6 +1053,7 @@ class Studio(QMainWindow):
             self.message("Save or reset this passage before closing.", True)
             event.ignore()
             return
+        self.awake.release()
         self.silence()
         self.save()
         self.worker.shutdown()

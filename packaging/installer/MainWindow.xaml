@@ -1,0 +1,112 @@
+<Window x:Class="AudiobookFromPDFSetup.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AudiobookFromPDF Setup"
+        Width="740" Height="640" MinWidth="660" MinHeight="580"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}"
+        FontFamily="Segoe UI" FontSize="14" Foreground="{StaticResource InkBrush}">
+    <Grid Margin="24,20,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,14">
+            <TextBlock Text="AUDIOBOOKFROMPDF FOR WINDOWS" FontSize="12" FontWeight="Bold"
+                       Foreground="{StaticResource AccentBrush}" />
+            <TextBlock Text="Choose where to install the app and store your library"
+                       FontSize="23" FontWeight="Bold" Margin="0,2,0,4" TextWrapping="Wrap" />
+            <TextBlock Text="Install to any drive or folder without administrator permissions. Optional AI models can be downloaded from inside the app whenever you want."
+                       Foreground="{StaticResource HintBrush}" FontSize="13" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- Main Card -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrushLight}"
+                        BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="1. Choose a drive" FontSize="16" FontWeight="Bold" Margin="0,0,0,8" />
+                        <ListBox x:Name="DriveList" Height="106" BorderBrush="{StaticResource BorderBrushLight}"
+                                 SelectionChanged="DriveList_SelectionChanged" />
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrushLight}"
+                        BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="2. Install and storage folders" FontSize="16" FontWeight="Bold" Margin="0,0,0,10" />
+
+                        <TextBlock Text="Application install folder" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4" />
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="InstallDirBox" Grid.Column="0" Padding="8,6" VerticalContentAlignment="Center"
+                                     TextChanged="PathBox_TextChanged" />
+                            <Button Grid.Column="1" Content="Browse…" Margin="8,0,0,0" Padding="14,6"
+                                    Background="{StaticResource QuietBrush}" Foreground="{StaticResource QuietInkBrush}"
+                                    BorderThickness="0" FontWeight="SemiBold" Click="BrowseInstall_Click" />
+                        </Grid>
+
+                        <CheckBox x:Name="SameLibraryCheck" Content="Keep audiobooks and AI models in a Library folder beside the app"
+                                  IsChecked="True" Margin="0,0,0,8" Checked="SameLibraryCheck_Changed" Unchecked="SameLibraryCheck_Changed" />
+
+                        <StackPanel x:Name="LibraryPanel" Visibility="Collapsed" Margin="0,0,0,10">
+                            <TextBlock Text="Books, exports, and AI models folder" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="DataDirBox" Grid.Column="0" Padding="8,6" VerticalContentAlignment="Center"
+                                         TextChanged="PathBox_TextChanged" />
+                                <Button Grid.Column="1" Content="Browse…" Margin="8,0,0,0" Padding="14,6"
+                                        Background="{StaticResource QuietBrush}" Foreground="{StaticResource QuietInkBrush}"
+                                        BorderThickness="0" FontWeight="SemiBold" Click="BrowseData_Click" />
+                            </Grid>
+                        </StackPanel>
+
+                        <TextBlock x:Name="SpaceSummary" Foreground="{StaticResource MintBrush}" FontSize="13"
+                                   FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource BorderBrushLight}"
+                        BorderThickness="1" CornerRadius="14" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="3. Shortcuts" FontSize="16" FontWeight="Bold" Margin="0,0,0,8" />
+                        <CheckBox x:Name="DesktopShortcutCheck" Content="Create Desktop shortcut" IsChecked="True" Margin="0,0,0,6" />
+                        <CheckBox x:Name="StartMenuShortcutCheck" Content="Create Start Menu shortcut" IsChecked="True" Margin="0,0,0,6" />
+                        <CheckBox x:Name="LaunchAfterCheck" Content="Launch AudiobookFromPDF when setup finishes" IsChecked="True" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer Progress & Buttons -->
+        <StackPanel Grid.Row="2" Margin="0,14,0,0">
+            <ProgressBar x:Name="InstallProgress" Height="8" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed" Margin="0,0,0,6" />
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText" Grid.Column="0" VerticalAlignment="Center"
+                           Foreground="{StaticResource HintBrush}" FontSize="13" TextWrapping="Wrap"
+                           Text="Ready to install. No large AI weights are bundled — download only what you need in-app." />
+                <Button x:Name="CancelBtn" Grid.Column="1" Content="Cancel" Padding="18,8" Margin="10,0,0,0"
+                        Background="White" BorderBrush="{StaticResource BorderBrushLight}" FontWeight="SemiBold"
+                        Click="CancelBtn_Click" />
+                <Button x:Name="InstallBtn" Grid.Column="2" Content="Install AudiobookFromPDF" Padding="20,8" Margin="8,0,0,0"
+                        Background="{StaticResource AccentBrush}" Foreground="White" BorderThickness="0" FontWeight="SemiBold"
+                        Click="InstallBtn_Click" />
+            </Grid>
+        </StackPanel>
+    </Grid>
+</Window>

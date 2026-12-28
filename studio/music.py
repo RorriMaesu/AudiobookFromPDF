@@ -148,46 +148,50 @@ VOCAL_BLOCKLIST = re.compile(
 
 
 def portable_root(override=None):
+    import storage as _storage
     if override:
         return Path(override)
     for name in ("music.json", "qwen.json"):
-        cfg = read(DATA / name, {})
+        cfg = read(_storage.DATA / name, {})
         if cfg.get("portable"):
             return Path(cfg["portable"])
     return None
 
 
 def discover_acestep(override=None):
-    """Locate local ACE-Step 1.5 split weights and embedded Python without modifying external tools."""
+    """Locate local ACE-Step 1.5 weights in the managed models folder or a linked ComfyUI install."""
+    import storage as _storage
     root = portable_root(override)
     if not root:
         return None
     py = root / "python_embeded" / "python.exe"
     comfy = root / "ComfyUI"
-    models = comfy / "models"
     if not (py.is_file() and (comfy / "comfy" / "ldm" / "ace" / "ace_step15.py").is_file()):
         return None
 
-    def pick(folder, patterns):
-        if not folder.is_dir():
-            return None
-        for pat in patterns:
-            matches = sorted(folder.glob(pat))
-            if matches:
-                return matches[0]
+    def pick(sub, patterns):
+        search_roots = [_storage.MODELS_DIR / "acestep", _storage.MODELS_DIR, comfy / "models"]
+        for base in search_roots:
+            folder = base / sub
+            if not folder.is_dir():
+                continue
+            for pat in patterns:
+                matches = sorted(folder.glob(pat))
+                if matches:
+                    return matches[0]
         return None
 
-    unet = pick(models / "diffusion_models", (
+    unet = pick("diffusion_models", (
         "acestep_v1.5_xl_turbo*.safetensors",
         "acestep_v1.5_turbo*.safetensors",
         "acestep_v1.5*.safetensors",
     ))
-    clip1 = pick(models / "text_encoders", ("qwen_0.6b_ace15*.safetensors",))
-    clip2 = pick(models / "text_encoders", (
+    clip1 = pick("text_encoders", ("qwen_0.6b_ace15*.safetensors",))
+    clip2 = pick("text_encoders", (
         "qwen_1.7b_ace15*.safetensors",
         "qwen_4b_ace15*.safetensors",
     ))
-    vae = pick(models / "vae", ("ace_1.5_vae*.safetensors", "ace*vae*.safetensors"))
+    vae = pick("vae", ("ace_1.5_vae*.safetensors", "ace*vae*.safetensors"))
     if not (unet and clip1 and vae):
         return None
 
@@ -774,8 +778,10 @@ def _run_acestep_subprocess(spec, target, progress, cancelled):
     if not script.is_file():
         script = Path(__file__).resolve()
     cmd = [str(ace["python"]), "-B", "-u", str(script), "--generate", str(job_file)]
+    import storage as _storage
     env = os.environ.copy()
-    env["AUDIOBOOK_DATA"] = str(DATA)
+    env["AUDIOBOOK_DATA"] = str(_storage.DATA)
+    env["AUDIOBOOK_MODELS"] = str(_storage.MODELS_DIR)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     result = None
     error = ""

@@ -1405,6 +1405,233 @@ class MusicAndBalanceTests(unittest.TestCase):
         window.close()
 
 
+class StorageOnboardingAndModelManagerTests(unittest.TestCase):
+    def test_drives_recommendation_and_bootstrap_persistence(self):
+        import storage
+        drives = storage.list_drives()
+        self.assertTrue(len(drives) >= 1)
+        for d in drives:
+            self.assertIn("letter", d)
+            self.assertGreaterEqual(d["free_gb"], 0.0)
+        rec = storage.recommend_storage_dir()
+        self.assertEqual(rec.name, "AudiobookFromPDF")
+
+        # Test save_bootstrap / load_bootstrap in an isolated LocalAppData folder
+        iso = storage.directory(DATA / "test-bootstrap")
+        fake_local = iso / "LocalAppData"
+        fake_data = iso / "ChosenData"
+        fake_models = iso / "ChosenModels"
+        fake_ai = iso / "FakeAI"
+        fake_ai.mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(fake_local)}):
+            saved_path = storage.save_bootstrap(fake_data, fake_models, portable_ai=fake_ai)
+            self.assertTrue(saved_path.is_file())
+            loaded = storage.load_bootstrap()
+            self.assertEqual(Path(loaded["data_dir"]), fake_data.resolve())
+            self.assertEqual(Path(loaded["models_dir"]), fake_models.resolve())
+            self.assertEqual(Path(loaded["portable_ai"]), fake_ai.resolve())
+
+    def test_move_folder_verified_copies_skips_temp_and_rejects_nested(self):
+        import storage
+        base = storage.directory(DATA / "test-move")
+        src = base / "src"
+        dst = base / "dst"
+        (src / "books" / "b1").mkdir(parents=True, exist_ok=True)
+        (src / "temp").mkdir(parents=True, exist_ok=True)
+        (src / "cache").mkdir(parents=True, exist_ok=True)
+        (src / "books" / "b1" / "meta.json").write_text('{"ok":true}', encoding="utf8")
+        (src / "temp" / "scratch.wav").write_bytes(b"temp-bytes")
+        (src / "cache" / "hub.bin").write_bytes(b"cache-bytes")
+        (src / "studio.lock").write_bytes(b"lock")
+
+        # Reject nested destination inside source
+        with self.assertRaises(StudioError):
+            storage.move_folder_verified(src, src / "nested")
+
+        # Cancellation leaves source untouched
+        with self.assertRaises(StudioError):
+            storage.move_folder_verified(src, base / "cancelled_dst", cancelled=lambda: True)
+        self.assertTrue((src / "books" / "b1" / "meta.json").is_file())
+
+        # Successful verified move skips temp/cache/studio.lock
+        seen = []
+        res = storage.move_folder_verified(src, dst, progress=lambda d, t, m: seen.append((d, t, m)))
+        self.assertEqual(res["files"], 1)
+        self.assertTrue((dst / "books" / "b1" / "meta.json").is_file())
+        self.assertFalse((dst / "temp" / "scratch.wav").exists())
+        self.assertFalse((dst / "cache" / "hub.bin").exists())
+        self.assertFalse((dst / "studio.lock").exists())
+        self.assertTrue(len(seen) >= 1)
+
+    def test_model_manager_resumable_http_download_sha256_and_remove(self):
+        import hashlib
+        import io
+        import urllib.error
+        import model_manager
+        import storage
+
+        payload = b"AudiobookFromPDF-Model-Payload-" * 20000  # ~620 KB
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        range_hits = []
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, data, status, headers):
+                super().__init__(data)
+                self.status = status
+                self.headers = headers
+
+        def fake_urlopen(req, timeout=45):
+            rng = req.get_header("Range")
+            if rng and rng.startswith("bytes="):
+                start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                if start >= len(payload):
+                    raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+                chunk = payload[start:]
+                range_hits.append(start)
+                return FakeResponse(chunk, 206, {"Content-Length": str(len(chunk))})
+            return FakeResponse(payload, 200, {"Content-Length": str(len(payload))})
+
+        url = "https://models.local.test/model.bin"
+        models_root = storage.directory(DATA / "test-models-dl")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            # 1. Fresh download + SHA-256 verification
+            target1 = models_root / "fresh" / "model.bin"
+            written = model_manager.download_file_resumable(url, target1, expected_sha256=expected_sha)
+            self.assertEqual(written, len(payload))
+            self.assertEqual(target1.read_bytes(), payload)
+            self.assertFalse(target1.with_suffix(".bin.part").exists())
+
+            # 2. Resume from existing partial .part file via HTTP Range (206)
+            target2 = models_root / "resumed" / "model.bin"
+            target2.parent.mkdir(parents=True, exist_ok=True)
+            partial_len = 123456
+            target2.with_suffix(".bin.part").write_bytes(payload[:partial_len])
+            written2 = model_manager.download_file_resumable(url, target2, expected_sha256=expected_sha)
+            self.assertEqual(written2, len(payload))
+            self.assertEqual(target2.read_bytes(), payload)
+            self.assertIn(partial_len, range_hits)
+
+            # 3. SHA-256 mismatch rejects and deletes corrupt .part
+            target3 = models_root / "badsha" / "model.bin"
+            with self.assertRaises(StudioError):
+                model_manager.download_file_resumable(url, target3, expected_sha256="0" * 64)
+            self.assertFalse(target3.exists())
+            self.assertFalse(target3.with_suffix(".bin.part").exists())
+
+            # 4. Pack lifecycle: available -> installed -> remove_pack
+            test_pack = model_manager.ModelPack(
+                id="unit_test_pack",
+                name="Unit Test Pack",
+                category="Testing",
+                hardware="CPU",
+                license="MIT",
+                summary="Local test pack",
+                subdir="unitpack",
+                files=(model_manager.ModelFile("model.bin", url, 1, sha256=expected_sha),),
+            )
+            with patch.dict(model_manager.PACKS, {"unit_test_pack": test_pack}):
+                st0 = model_manager.pack_status("unit_test_pack", models_root)
+                self.assertEqual(st0["state"], "available")
+                st1 = model_manager.download_pack("unit_test_pack", models_root)
+                self.assertEqual(st1["state"], "installed")
+                self.assertEqual(st1["source"], "managed")
+                removed = model_manager.remove_pack("unit_test_pack", models_root)
+                self.assertEqual(removed, 1)
+                st2 = model_manager.pack_status("unit_test_pack", models_root)
+                self.assertEqual(st2["state"], "available")
+
+    def test_managed_models_discovery_for_music_whisper_and_qwen(self):
+        import check_audio
+        import music
+        import speaker
+        import storage
+
+        base = storage.directory(DATA / "test-discovery")
+        fake_portable = base / "FakeComfy"
+        (fake_portable / "python_embeded").mkdir(parents=True, exist_ok=True)
+        (fake_portable / "python_embeded" / "python.exe").write_bytes(b"")
+        (fake_portable / "ComfyUI" / "comfy" / "ldm" / "ace").mkdir(parents=True, exist_ok=True)
+        (fake_portable / "ComfyUI" / "comfy" / "ldm" / "ace" / "ace_step15.py").write_text("# stub", encoding="utf8")
+
+        custom_models = base / "CustomModels"
+        (custom_models / "whisper").mkdir(parents=True, exist_ok=True)
+        (custom_models / "whisper" / "small.en.pt").write_bytes(b"whisper")
+        (custom_models / "acestep" / "diffusion_models").mkdir(parents=True, exist_ok=True)
+        (custom_models / "acestep" / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (custom_models / "acestep" / "vae").mkdir(parents=True, exist_ok=True)
+        (custom_models / "acestep" / "diffusion_models" / "acestep_v1.5_turbo.safetensors").write_bytes(b"unet")
+        (custom_models / "acestep" / "text_encoders" / "qwen_0.6b_ace15.safetensors").write_bytes(b"clip1")
+        (custom_models / "acestep" / "vae" / "ace_1.5_vae.safetensors").write_bytes(b"vae")
+        (custom_models / "qwen-tts" / "Qwen3-TTS-12Hz-1.7B-Base").mkdir(parents=True, exist_ok=True)
+        (custom_models / "qwen-tts" / "Qwen3-TTS-12Hz-1.7B-Base" / "model.safetensors").write_bytes(b"qwen")
+
+        orig_models = storage.MODELS_DIR
+        try:
+            storage.MODELS_DIR = custom_models
+            write(DATA / "music.json", {"portable": str(fake_portable)})
+            ace = music.discover_acestep()
+            self.assertIsNotNone(ace)
+            self.assertEqual(ace["variant"], "Turbo")
+            self.assertEqual(ace["unet"].parent.parent, custom_models / "acestep")
+
+            wh = check_audio.runtime()
+            self.assertIsNotNone(wh)
+            self.assertEqual(wh[1], custom_models / "whisper" / "small.en.pt")
+
+            qpath = speaker.model_path(fake_portable)
+            self.assertEqual(qpath, custom_models / "qwen-tts" / "Qwen3-TTS-12Hz-1.7B-Base")
+        finally:
+            storage.MODELS_DIR = orig_models
+            (DATA / "music.json").unlink(missing_ok=True)
+
+    def test_diagnostics_redaction_no_file_lock_and_awake_guard(self):
+        import diagnostics
+        from power import AwakeGuard
+
+        self.assertEqual(diagnostics.redact(r"C:\Users\Alice\Books\demo.pdf"), r"C:\Users\<user>\Books\demo.pdf")
+        diagnostics.info(r"Opened C:\Users\Bob\secret.pdf")
+        diagnostics.log_worker_stderr(r"Traceback in C:\Users\Bob\worker.py")
+        summary = diagnostics.diagnostic_summary()
+        self.assertIn("<user>", summary)
+        self.assertNotIn("Alice", summary)
+        self.assertNotIn("Bob", summary)
+        # Verify zero open Windows file lock on studio.log
+        log_file = diagnostics.log_path()
+        self.assertTrue(log_file.is_file())
+        log_file.unlink()
+        self.assertFalse(log_file.exists())
+
+        with AwakeGuard() as guard:
+            self.assertTrue(guard._active)
+        self.assertFalse(guard._active)
+
+    def test_onboarding_and_tabbed_setup_dialogs(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from onboarding_ui import OnboardingDialog
+        from setup_ui import SetupDialog
+        from window import Studio
+
+        app = QApplication.instance() or QApplication([])
+        ob = OnboardingDialog()
+        self.assertGreaterEqual(ob.drive_list.count(), 1)
+        self.assertTrue(ob.same_folder.isChecked())
+        self.assertTrue(ob.models_widget.isHidden())
+        ob.same_folder.setChecked(False)
+        self.assertFalse(ob.models_widget.isHidden())
+        ob.reject()
+
+        window = Studio()
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dlg = SetupDialog(window)
+        self.assertEqual(dlg.tabs.count(), 3)
+        self.assertGreaterEqual(dlg.pack_list.count(), 4)
+        self.assertIn("Download", dlg.dl_btn.text())
+        dlg.reject()
+        window.close()
+
+
 def tearDownModule():
     # Only delete this run's generated fixture directory.
     if DATA.parent == ROOT / ".work" and DATA.name.startswith("test-"):

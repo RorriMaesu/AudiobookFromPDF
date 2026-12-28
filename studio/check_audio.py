@@ -25,13 +25,18 @@ def report_path(folder):
 
 
 def runtime():
-    base = read(DATA / "qwen.json", {}).get("portable")
+    import storage as _storage
+    base = read(_storage.DATA / "qwen.json", {}).get("portable") or read(_storage.DATA / "music.json", {}).get("portable")
     if not base:
         return None
     root = Path(base)
     program = root / "python_embeded/python.exe"
-    model = root / "ComfyUI/models/whisper/small.en.pt"
-    return (program, model) if program.is_file() and model.is_file() else None
+    if not program.is_file():
+        return None
+    for model in (_storage.MODELS_DIR / "whisper" / "small.en.pt", root / "ComfyUI/models/whisper/small.en.pt"):
+        if model.is_file():
+            return (program, model)
+    return None
 
 
 def choose(items):

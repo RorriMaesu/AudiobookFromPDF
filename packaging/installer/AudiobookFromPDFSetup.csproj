@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetPlatformDisplayName>Windows</TargetPlatformDisplayName>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>AudiobookFromPDF-Setup</AssemblyName>
+    <RootNamespace>AudiobookFromPDFSetup</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <SelfContained>false</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
+    <ApplicationIcon Condition="Exists('..\..\.work\build\studio.ico')">..\..\.work\build\studio.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup Condition="Exists('..\..\.work\build\AudiobookFromPDF-Payload.zip')">
+    <EmbeddedResource Include="..\..\.work\build\AudiobookFromPDF-Payload.zip" LogicalName="AudiobookFromPDF-Payload.zip" />
+  </ItemGroup>
+</Project>
