@@ -31,6 +31,15 @@ def execute(job, session=None):
         book = read_book(root)
         return music.ensure_bed(book, job["prefs"], progress, lambda: (DATA / "stop").exists(),
                                 chapter_index=job.get("chapter_index"))
+    if job["action"] == "youtube_video":
+        import video
+        root = project(job["key"])
+        book = read_book(root)
+        return video.generate_youtube_video(
+            root, book, job["prefs"], job["edition"], progress,
+            lambda: (DATA / "stop").exists(),
+            preview_seconds=job.get("preview_seconds"),
+        )
     if job["action"] == "render":
         import audio
         root = project(job["key"])

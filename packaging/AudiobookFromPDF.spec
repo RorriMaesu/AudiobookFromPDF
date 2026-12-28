@@ -14,8 +14,8 @@ hiddenimports = [
     "medical", "mixing", "model_manager", "music", "music_ui", "narration",
     "onboarding_ui", "pacing", "policy", "power", "pronunciation_ui",
     "qwen_fast", "reader", "review", "setup_ui", "speaker", "speech_diff",
-    "speech_options", "speech_scan", "storage", "terms", "theme", "window",
-    "worker", "win32com.client", "win32com.client.dynamic", "pywintypes",
+    "speech_options", "speech_scan", "storage", "terms", "theme", "video",
+    "video_ui", "window", "worker", "win32com.client", "win32com.client.dynamic", "pywintypes",
 ]
 
 icon_file = ROOT / ".work" / "build" / "studio.ico"

@@ -17,6 +17,7 @@ import music
 from power import AwakeGuard
 import speaker
 import storage
+import video
 from storage import ROOT, StudioError, read, safe, write
 from window import button, label, line, paper
 
@@ -218,6 +219,7 @@ class SetupDialog(QDialog):
             ("windows", "Windows Voices"),
             ("qwen", "Qwen3-TTS GPU Narrators"),
             ("acestep", "ACE-Step 1.5 Local Music"),
+            ("qwen_image", "Qwen-Image 2.1 Video Art"),
             ("ambient", "Ambient Synth Music (CPU)"),
             ("whisper", "Whisper Local Audio Check"),
             ("ffmpeg", "FFmpeg Audio Mastering"),
@@ -477,6 +479,11 @@ class SetupDialog(QDialog):
             self._set_status("acestep", True, f"Ready ({ace['variant']} · {ace['unet'].name} + {lm})")
         else:
             self._set_status("acestep", False, "Not installed (download ACE-Step 1.5 in tab 1 or link ComfyUI)")
+        qi = video.discover_qwen_image()
+        if qi:
+            self._set_status("qwen_image", True, f"Ready ({qi['unet'].name} + {qi['clip'].name})")
+        else:
+            self._set_status("qwen_image", False, "Optional (Editorial Canvas CPU video art always works)")
         self._set_status("ambient", True, "Always ready (offline 48 kHz stereo harmonic bed, 0 MB VRAM)")
         wh = check_audio.runtime()
         self._set_status("whisper", bool(wh), f"Ready ({wh[1].name})" if wh else "Not installed (download Whisper small.en in tab 1)")

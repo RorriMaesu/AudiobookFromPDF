@@ -1632,6 +1632,114 @@ class StorageOnboardingAndModelManagerTests(unittest.TestCase):
         window.close()
 
 
+class YouTubeVideoTests(unittest.TestCase):
+    def test_video_pipeline_figures_slides_captions_thumbnail_and_mp4(self):
+        import fitz
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        import audio
+        import music
+        import storage
+        import video
+        from video_ui import VideoDialog
+        from window import Studio
+
+        app = QApplication.instance() or QApplication([])
+        base = storage.directory(DATA / "test-youtube")
+
+        # 1. Build a real synthetic OpenStax-style PDF with CC BY-NC-SA 4.0 + an embedded diagram + Figure 1.1 caption
+        pdf_path = base / "openstax_demo.pdf"
+        fig_img_path = base / "diagram.png"
+        qimg = QImage(360, 220, QImage.Format_RGB32)
+        qimg.fill(Qt.cyan)
+        qimg.save(str(fig_img_path), "PNG")
+
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "OpenStax Anatomy Demo\nAccess for free at openstax.org\n"
+                       "Licensed under Creative Commons Attribution Non-Commercial ShareAlike 4.0 International License (CC BY-NC-SA 4.0).\n"
+                       "https://openstax.org/details/books/anatomy-and-physiology-2e")
+        p2 = doc.new_page()
+        p2.insert_text((72, 60), "Chapter 1 Demo Nervous System")
+        p2.insert_image(fitz.Rect(100, 90, 460, 310), filename=str(fig_img_path))
+        p2.insert_text((72, 326), "FIGURE 1.1 Neural Pathway Overview. Shows how signals travel cleanly. (credit: OpenStax)")
+        p2.insert_text((72, 370), "1.1 Overview of Signals")
+        p2.insert_text((72, 400), "The nervous system coordinates sensory input and motor output as shown in Figure 1.1.")
+        doc.set_toc([[1, "Chapter 1 Demo Nervous System", 2]])
+        doc.save(str(pdf_path))
+        doc.close()
+
+        # 2. Verify auto license detection
+        lic = video.detect_license(pdf_path)
+        self.assertTrue(lic["is_noncommercial"])
+        self.assertIn("CC BY-NC-SA 4.0", lic["license_name"])
+        self.assertIn("openstax.org", lic["short_footer"])
+
+        # 3. Verify PDF figure extraction
+        figs = video.extract_chapter_figures(pdf_path, 1, 2, base / "figs")
+        self.assertIn("1.1", figs)
+        self.assertTrue(Path(figs["1.1"]["image"]).is_file())
+        self.assertIn("credit: OpenStax", figs["1.1"]["credit"])
+
+        # 4. Scan PDF, render a quick Windows + Ambient audiobook export, then build a real 1080p YouTube MP4!
+        from reader import scan, read_book
+        key = scan(pdf_path, lambda *_: None)
+        root = project(key)
+        self.assertTrue((root / "source.json").is_file())
+        book = read_book(root)
+        prefs = defaults(book)
+        prefs["chapters"] = [len(book["chapters"]) - 1]
+        prefs["music"] = music.defaults(prefs)
+        prefs["music"].update(enabled=True, engine="ambient", duration=20, balance="Balanced")
+        prefs["video"] = video.defaults(prefs)
+        prefs["video"].update(
+            enabled=True, theme="dark", art_engine="canvas", resolution="720p",
+            sync_figures=True, live_captions=True, show_waveform=True,
+            companion_label="Osteon Study Companion", companion_url="https://example.org/osteon",
+        )
+        win_voice = next(v for v in speaker.voices() if v.startswith("windows:"))
+        res_audio = audio.render(root, book, prefs, win_voice, lambda *_: None)
+        edition = Path(res_audio["path"]).parent.name
+
+        res_vid = video.generate_youtube_video(root, book, prefs, edition, lambda *_: None)
+        mp4 = Path(res_vid["path"])
+        thumb = Path(res_vid["videos"][0]["thumbnail"])
+        yt_txt = Path(res_vid["videos"][0]["youtube_txt"])
+        self.assertTrue(mp4.is_file() and mp4.stat().st_size > 20_000)
+        self.assertTrue(thumb.is_file() and thumb.stat().st_size > 5_000)
+        self.assertTrue(yt_txt.is_file())
+        desc = yt_txt.read_text("utf8")
+        self.assertIn("Osteon Study Companion", desc)
+        self.assertIn("openstax.org", desc)
+        self.assertIn("0:00", desc)
+        self.assertGreaterEqual(res_vid["total_figures"], 1)
+
+        # Verify FFmpeg sees both h264 video and aac audio streams in the produced MP4
+        from imageio_ffmpeg import get_ffmpeg_exe
+        probe = subprocess.run([get_ffmpeg_exe(), "-hide_banner", "-i", str(mp4)],
+                               capture_output=True, text=True).stderr
+        self.assertIn("Video: h264", probe)
+        self.assertIn("Audio: aac", probe)
+
+        # 5. Verify sticky defaults & VideoDialog UI
+        window = Studio()
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        window.loaded(key)
+        self.assertEqual(window.latest_edition(), edition)
+        dlg = VideoDialog(window)
+        self.assertTrue(dlg.preview_btn.isEnabled())
+        self.assertTrue(dlg.build_btn.isEnabled())
+        dlg.companion_label.setText("Osteon — Anatomy in dimension")
+        dlg.companion_url.setText("https://rorrimaesu.github.io/osteon-study/#courses")
+        dlg.enabled.setChecked(True)
+        dlg.save_and_close()
+        self.assertEqual(video.global_defaults()["companion_label"], "Osteon — Anatomy in dimension")
+        self.assertEqual(window.video_button.text(), "YouTube  ·  Auto")
+        self.assertEqual(window.create.text(), "Create audiobook + video")
+        window.close()
+
+
 def tearDownModule():
     # Only delete this run's generated fixture directory.
     if DATA.parent == ROOT / ".work" and DATA.name.startswith("test-"):

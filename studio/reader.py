@@ -308,4 +308,5 @@ def scan(path, progress):
         if path.stat().st_mtime_ns != signature.st_mtime_ns:
             raise StudioError("The PDF changed during import. Please reopen it.")
         write(target, result)
+    write(project(key) / "source.json", dict(pdf=str(path.resolve())))
     return key

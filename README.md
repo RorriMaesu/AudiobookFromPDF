@@ -33,8 +33,19 @@ On page 50 of our anatomy textbook, the glossary ends halfway down the page. The
 3. Drop a digital PDF into the window, or reopen any project from the **Continue editing** library. Select chapters and physical PDF pages.
 4. Choose a narrator (Windows voices or local **Qwen3-TTS GPU**) and **Preview**. Inspect **Skipped** passages, edit text, or tune **Pronunciations**.
 5. Open **Background music** (`Ctrl+M`) to enable automatic local music (**ACE-Step 1.5 XL Turbo** on GPU, **Ambient Synth** on CPU, or a custom local track) with automatic mood detection and vocal-preserving audio balancing.
-6. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
-7. Select **Create audiobook** and choose **Show files** when it finishes. Completed recordings and music beds stay cached for instant re-exports, and the app prevents Windows from sleeping mid-export.
+6. Open **YouTube video** (`Ctrl+Y`) to turn on one-click 1080p YouTube study video generation (synced real PDF diagrams, local **Qwen-Image 2.1** artwork or instant Editorial Canvas, live synced captions, live waveform, 1280×720 thumbnail, clickable chapter timestamps, optional study-app link, and auto-detected Creative Commons attribution).
+7. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
+8. Select **Create audiobook** (or **Create audiobook + video**) and choose **Show files** when it finishes. Completed recordings, music beds, and generated artworks stay cached for instant re-exports, and the app prevents Windows from sleeping mid-export.
+
+## One-click YouTube study videos (MP4 + Thumbnail + Synced PDF Diagrams)
+
+Turn any chapter audiobook into a ready-to-upload **1080p YouTube study video** directly inside **AudiobookFromPDF** (`Ctrl+Y`):
+
+![YouTube video studio dialog showing Dark Study theme, Qwen-Image 2.1 GPU artwork, synced PDF diagrams, live captions, and companion study app settings.](docs/screens/youtube-video.png)
+
+- **100% medically/technically accurate PDF diagrams:** Automatically extracts real labeled figures (`Figure X.Y`) directly from your source PDF at 220 DPI (preserving captions and credits) and switches the main stage right when the narrator references each figure.
+- **Local Qwen-Image 2.1 artwork (zero OOM) + instant CPU fallback:** Generates cohesive chapter and section backdrops locally in an isolated GPU subprocess (stage-by-stage CLIP → DiT → VAE unloading, ~9.2 GB peak VRAM, cached by hash) or falls back instantaneously to painted editorial canvases on CPU-only PCs.
+- **Ready to upload in one click:** Outputs `1080p MP4` (with live synced captions & stereo waveform), a `1280×720 Thumbnail.png`, and `YouTube.txt` pre-filled with clickable **YouTube Chapter Timestamps**, your companion study link, and auto-detected **OpenStax / Creative Commons** attribution.
 
 ## Easy Windows installer, storage choice & in-app model manager
 

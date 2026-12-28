@@ -23,6 +23,7 @@ import speaker
 import check_audio
 import medical
 import music
+import video
 
 
 def label(value, name="Hint"):
@@ -102,6 +103,7 @@ class Studio(QMainWindow):
         self.book = self.prefs = self.current = self.busy = self.output = None
         self.pron_dialog = None
         self.music_dialog = None
+        self.video_dialog = None
         self.awake = AwakeGuard()
         self.player = QTimer(self, singleShot=True)
         self.player.timeout.connect(self.silence)
@@ -118,6 +120,9 @@ class Studio(QMainWindow):
         self.music_button = button("Background music", self.music_settings)
         self.music_button.setToolTip("Automatically generate local background music and auto-balance under narration (Ctrl+M).")
         self.music_button.hide()
+        self.video_button = button("YouTube video", self.video_settings)
+        self.video_button.setToolTip("Create 1080p YouTube study videos with synced PDF diagrams, local art, captions, and chapters (Ctrl+Y).")
+        self.video_button.hide()
         self.export_button = button("Export options", self.export_settings)
         self.export_button.setToolTip("Metadata, cover art, lossless FLAC, transcripts, and export destination (Ctrl+E).")
         self.export_button.hide()
@@ -131,7 +136,7 @@ class Studio(QMainWindow):
         self.files.setEnabled(False)
         main.addLayout(line(label("AudiobookFromPDF", "Logo"), label("  /  LISTENING STUDIO", "Tag"),
                             None, label("●  Local   ", "Mint"), self.library_button,
-                            self.music_button, self.speech_button, self.export_button,
+                            self.music_button, self.video_button, self.speech_button, self.export_button,
                             self.check_button, self.setup_button, self.files, self.open_button, gap=6))
         self.hero = Banner()
         main.addWidget(self.hero)
@@ -212,6 +217,7 @@ class Studio(QMainWindow):
             ("Ctrl+S", lambda: self.commit_edit() if self.apply_text.isEnabled() else None),
             ("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll()) if self.book else None),
             ("Ctrl+M", lambda: self.music_settings() if self.book and self.music_button.isEnabled() else None),
+            ("Ctrl+Y", lambda: self.video_settings() if self.book and self.video_button.isEnabled() else None),
             ("Ctrl+E", lambda: self.export_settings() if self.book and self.export_button.isEnabled() else None),
             ("Ctrl+P", lambda: self.pronunciations() if self.book and self.terms_button.isEnabled() else None),
             ("Ctrl+Return", lambda: self.export() if self.book and self.create.isEnabled() and not self.busy else None),
@@ -227,6 +233,7 @@ class Studio(QMainWindow):
             "Ctrl+S   Save current passage edit\n"
             "Ctrl+F   Find within current chapter\n"
             "Ctrl+M   Background music & audio balancing\n"
+            "Ctrl+Y   YouTube study video studio (MP4 + Thumbnail + Chapters)\n"
             "Ctrl+P   Pronunciations\n"
             "Ctrl+E   Book metadata & export options\n"
             "Ctrl+Enter   Create audiobook\n"
@@ -299,7 +306,7 @@ class Studio(QMainWindow):
         self.refresh_library()
         self.stack.setCurrentIndex(0)
         self.dock.hide()
-        for w in (self.library_button, self.music_button, self.export_button,
+        for w in (self.library_button, self.music_button, self.video_button, self.export_button,
                   self.speech_button, self.check_button):
             w.hide()
         self.hero.describe("LOCAL AUDIOBOOK STUDIO", "Bring a book to life.",
@@ -441,10 +448,12 @@ class Studio(QMainWindow):
         self.dock.show()
         self.library_button.show()
         self.music_button.show()
+        self.video_button.show()
         self.export_button.show()
         self.speech_button.show()
         self.update_check_button()
         self.update_music_ui()
+        self.update_video_ui()
         self.list.blockSignals(True)
         self.list.clear()
         chosen = set(self.prefs["chapters"])
@@ -555,6 +564,57 @@ class Studio(QMainWindow):
             else:
                 self.message("Background music turned off for this book.")
         dialog.deleteLater()
+
+    def update_video_ui(self):
+        if not self.book or self.prefs is None:
+            return
+        vcfg = video.defaults(self.prefs)
+        self.video_button.setText("YouTube  ·  Auto" if vcfg["enabled"] else "YouTube video")
+        self.create.setText("Create audiobook + video" if vcfg["enabled"] else "Create audiobook")
+
+    def latest_edition(self):
+        if self.output and (self.output / "index.json").is_file():
+            return self.output.name
+        if not self.book:
+            return None
+        exp_dir = self.root / "exports"
+        if not exp_dir.is_dir():
+            return None
+        candidates = [d for d in exp_dir.iterdir() if d.is_dir() and (d / "index.json").is_file()]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda d: (d / "index.json").stat().st_mtime_ns, reverse=True)
+        return candidates[0].name
+
+    def video_settings(self):
+        if not self.book:
+            return
+        from video_ui import VideoDialog
+        self.silence()
+        dialog = VideoDialog(self)
+        self.video_dialog = dialog
+        accepted = dialog.exec() == QDialog.Accepted
+        self.video_dialog = None
+        if accepted and dialog.changes is not None:
+            self.prefs.update(dialog.changes)
+            self.save()
+            self.update_video_ui()
+            if video.defaults(self.prefs)["enabled"]:
+                self.message("Auto YouTube video enabled: clicking Create audiobook + video will build MP4, thumbnail, and chapter timestamps automatically.")
+            else:
+                self.message("YouTube video settings saved.")
+        dialog.deleteLater()
+
+    def start_youtube_video(self, edition, preview_seconds=None, dialog=None):
+        if not edition:
+            self.message("Create an audiobook export first.", True)
+            return
+        self.save()
+        self.video_dialog = dialog
+        job = dict(action="youtube_video", key=self.key, prefs=self.prefs, edition=edition)
+        if preview_seconds:
+            job["preview_seconds"] = int(preview_seconds)
+        self.start(job)
 
     def export_settings(self):
         if not self.book:
@@ -926,7 +986,7 @@ class Studio(QMainWindow):
                 if not setup:
                     raise StudioError("The local Whisper worker is no longer available.")
                 program = setup[0]
-            elif job["action"] == "music_bed":
+            elif job["action"] in {"music_bed", "youtube_video"}:
                 program = speaker.executable("")
             else:
                 program = speaker.executable(job.get("voice", ""))
@@ -938,7 +998,7 @@ class Studio(QMainWindow):
         diagnostics.info(f"Starting job action={job.get('action')} only={job.get('only') is not None}")
         self.result = self.failure = None
         self.stopping = False
-        for btn in (self.open_button, self.library_button, self.music_button,
+        for btn in (self.open_button, self.library_button, self.music_button, self.video_button,
                     self.export_button, self.setup_button, self.speech_button, self.check_button):
             btn.setEnabled(False)
         self.stack.setEnabled(False)
@@ -949,6 +1009,7 @@ class Studio(QMainWindow):
         self.stop.show()
         self.message({"scan": "Opening PDF…", "verify": "Preparing the audio check…",
                       "music_bed": "Preparing local background music…",
+                      "youtube_video": "Building YouTube study video…",
                       "render": "Preparing the narrator…"}[job["action"]])
         self.worker.start(program, job, key)
 
@@ -958,6 +1019,8 @@ class Studio(QMainWindow):
             self.pron_dialog.status.setText(text)
         if self.music_dialog:
             self.music_dialog.status.setText(text)
+        if self.video_dialog:
+            self.video_dialog.status.setText(text)
         self.bar.setRange(0, total)
         self.bar.setValue(done)
 
@@ -988,17 +1051,20 @@ class Studio(QMainWindow):
         job, self.busy = self.busy, None
         self.stack.setEnabled(True)
         self.dock.setEnabled(True)
-        for btn in (self.open_button, self.library_button, self.music_button,
+        for btn in (self.open_button, self.library_button, self.music_button, self.video_button,
                     self.export_button, self.setup_button, self.speech_button):
             btn.setEnabled(True)
         self.update_check_button()
         self.bar.hide()
         self.stop.hide()
+        auto_video_edition = None
         if self.stopping and not self.result:
             if job["action"] == "verify":
                 self.message("Audio check stopped. Choose the same check to resume with saved results.")
             elif job["action"] == "music_bed":
                 self.message("Background music generation stopped.")
+            elif job["action"] == "youtube_video":
+                self.message("YouTube video export stopped.")
             else:
                 self.message("Stopped. Finished recordings are saved for your next run.")
         elif not self.result:
@@ -1009,6 +1075,13 @@ class Studio(QMainWindow):
             mood = self.result.get("mood_title", "Background")
             src = "cached" if self.result.get("cached") else self.result.get("engine", "local")
             self.message(f"Playing {mood} background track ({src} · {self.result.get('seconds', 0):.0f}s seamless loop).")
+        elif job["action"] == "youtube_video":
+            self.output = Path(self.result["folder"])
+            self.files.setEnabled(True)
+            kind = "2-minute YouTube preview MP4" if self.result.get("preview") else "1080p YouTube MP4, thumbnail & chapter timestamps"
+            figs = self.result.get("total_figures", 0)
+            art = self.result.get("art_engine", "local art")
+            self.message(f"{kind} ready! ({figs} synced PDF diagrams · {art}). Choose Show files.")
         elif job["action"] == "verify":
             self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
                          f"{self.result['flagged']:,} recordings flagged. "
@@ -1035,14 +1108,23 @@ class Studio(QMainWindow):
                     self.message("Audio was saved but playback failed. Check your audio device.", True)
         else:
             self.output = Path(self.result["path"]).parent
+            self.files.setEnabled(True)
             self.update_check_button()
             extra = f" Copied to {self.result['copied_to']}." if self.result.get("copied_to") else ""
-            self.message(f"M4B and MP3 ready. Reused {self.result['reused']:,} recordings.{extra} "
-                         f"Choose Show files.  ·  {self.result['performance']}")
+            if video.defaults(self.prefs)["enabled"]:
+                auto_video_edition = self.output.name
+                self.message("Audiobook ready. Automatically building YouTube video next…")
+            else:
+                self.message(f"M4B and MP3 ready. Reused {self.result['reused']:,} recordings.{extra} "
+                             f"Choose Show files.  ·  {self.result['performance']}")
         if self.pron_dialog and "trial" in job:
             self.pron_dialog.complete(self.status.text())
         if self.music_dialog and (job["action"] == "music_bed" or job.get("mix_music")):
             self.music_dialog.complete(self.result, self.status.text())
+        if self.video_dialog and job["action"] == "youtube_video":
+            self.video_dialog.complete(self.result, self.status.text())
+        if auto_video_edition:
+            self.start_youtube_video(auto_video_edition)
 
     def closeEvent(self, event):
         if self.busy:
