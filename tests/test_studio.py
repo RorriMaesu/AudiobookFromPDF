@@ -2422,6 +2422,141 @@ class YouTubeVideoTests(unittest.TestCase):
         self.assertEqual(by_name["Visual Pacing Guard"], "WARN")
         self.assertEqual(by_name["Table Narration Guard"], "WARN")
 
+    def test_queue_engine_stage_detection_auto_skip_and_midstage_resume(self):
+        import queue_engine
+        import youtube_publish
+
+        root = project("a" * 64)
+        book = dict(
+            title="Anatomy Test", pages=40, structured=True,
+            chapters=[
+                dict(title="Front matter", rows=[dict(id="0:0", page=1, kind="extra", raw="Intro", text="Intro", words=1)]),
+                dict(title="Chapter 1 Introduction", rows=[dict(id="1:1", page=5, kind="lesson", raw="Cell overview.", text="Cell overview.", words=2)]),
+                dict(title="Chapter 2 Chemistry", rows=[dict(id="2:2", page=15, kind="lesson", raw="Atoms bond.", text="Atoms bond.", words=2)]),
+                dict(title="Chapter 3 Cells", rows=[dict(id="3:3", page=25, kind="lesson", raw="Membranes regulate.", text="Membranes regulate.", words=2)]),
+                dict(title="Chapter 4 Tissues", rows=[dict(id="4:4", page=35, kind="lesson", raw="Epithelial sheets.", text="Epithelial sheets.", words=2)]),
+            ],
+        )
+        # Ch 1: published on YouTube
+        write(youtube_publish.ledger_path(root), {
+            "ed_ch1/001 - Chapter 1 Introduction": dict(
+                edition="ed_ch1", chapter_title="Chapter 1 Introduction", chapter_number=1,
+                chapter_key=youtube_publish.normalize_chapter_key("Chapter 1 Introduction"),
+                video_id="VID_CH1", watch_url="https://youtu.be/VID_CH1", privacy="public",
+            )
+        })
+        # Ch 2: single-chapter local export with MP3 + passing MP4
+        ed2 = root / "exports" / "ed_ch2"
+        ed2.mkdir(parents=True, exist_ok=True)
+        (ed2 / "001 - Chapter 2 Chemistry.mp3").write_bytes(b"MP3" * 3000)
+        (ed2 / "001 - Chapter 2 Chemistry.mp4").write_bytes(b"MP4" * 8000)
+        write(ed2 / "001 - Chapter 2 Chemistry - QA-Report.json", dict(overall="PASS", passed_count=12, total_checks=12))
+        write(ed2 / "index.json", [dict(chapter=2, title="Chapter 2 Chemistry", file="001 - Chapter 2 Chemistry.mp3")])
+
+        # Ch 3: single-chapter local export with MP3 only (no MP4 yet)
+        ed3 = root / "exports" / "ed_ch3"
+        ed3.mkdir(parents=True, exist_ok=True)
+        (ed3 / "001 - Chapter 3 Cells.mp3").write_bytes(b"MP3" * 3000)
+        write(ed3 / "index.json", [dict(chapter=3, title="Chapter 3 Cells", file="001 - Chapter 3 Cells.mp3")])
+
+        statuses = queue_engine.scan_chapter_status(root, book)
+        self.assertEqual(statuses[1]["badge"], "✓ YT")
+        self.assertEqual(statuses[2]["badge"], "✓ Video")
+        self.assertEqual(statuses[3]["badge"], "✓ Audio")
+        self.assertEqual(statuses[4]["badge"], "")
+
+        # 1. Goal = youtube: skip Ch 1, resume Ch 2 at publish, resume Ch 3 at video, full-render Ch 4
+        prefs_yt = dict(defaults(book), video=dict(enabled=True), youtube_publish=dict(auto_publish=True))
+        plan_yt = queue_engine.build_chapter_queue(root, book, prefs_yt, yt_connected=True, skip_completed=True)
+        self.assertEqual(plan_yt["goal"], "youtube")
+        self.assertEqual([s["chapter_index"] for s in plan_yt["skipped"]], [1])
+        self.assertEqual(
+            [(it["chapter_index"], it["start_action"], it["resume_edition"]) for it in plan_yt["items"]],
+            [(2, "youtube_publish", "ed_ch2"), (3, "youtube_video", "ed_ch3"), (4, "render", "")],
+        )
+
+        # 2. Goal = video: skip Ch 1 & Ch 2, resume Ch 3 at video, full-render Ch 4
+        prefs_vid = dict(defaults(book), video=dict(enabled=True), youtube_publish=dict(auto_publish=False))
+        plan_vid = queue_engine.build_chapter_queue(root, book, prefs_vid, yt_connected=False, skip_completed=True)
+        self.assertEqual([s["chapter_index"] for s in plan_vid["skipped"]], [1, 2])
+        self.assertEqual([(it["chapter_index"], it["start_action"]) for it in plan_vid["items"]],
+                         [(3, "youtube_video"), (4, "render")])
+
+        # 3. Goal = audio: skip Ch 1, Ch 2, Ch 3; only render Ch 4
+        prefs_aud = dict(defaults(book), video=dict(enabled=False))
+        plan_aud = queue_engine.build_chapter_queue(root, book, prefs_aud, yt_connected=False, skip_completed=True)
+        self.assertEqual([s["chapter_index"] for s in plan_aud["skipped"]], [1, 2, 3])
+        self.assertEqual([it["chapter_index"] for it in plan_aud["items"]], [4])
+
+        # 4. skip_completed=False re-queues all 4 real chapters at 'render'
+        plan_all = queue_engine.build_chapter_queue(root, book, prefs_yt, yt_connected=True, skip_completed=False)
+        self.assertEqual([it["chapter_index"] for it in plan_all["items"]], [1, 2, 3, 4])
+        self.assertTrue(all(it["start_action"] == "render" for it in plan_all["items"]))
+
+        # 5. Quota error classifier
+        self.assertTrue(queue_engine.is_youtube_quota_error("HTTP 403: quotaExceeded on videos.insert"))
+        self.assertTrue(queue_engine.is_youtube_quota_error("The user has exceeded the number of videos they may upload."))
+        self.assertFalse(queue_engine.is_youtube_quota_error("File not found on disk."))
+
+    def test_studio_one_by_one_queue_dialog_and_quota_resilience(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        import queue_engine
+        import youtube_auth
+        from window import Studio, QueueDialog
+
+        app = QApplication.instance() or QApplication([])
+        book_key = "b" * 64
+        root = project(book_key)
+        book = dict(
+            version=VERSION, title="Demo Queue Book", pages=20, structured=True, missing=[],
+            metrics={}, boundaries=[],
+            chapters=[
+                dict(title="Chapter 1 Alpha", rows=[dict(id="1:0", page=1, kind="lesson", raw="Alpha content.", text="Alpha content.", words=2)]),
+                dict(title="Chapter 2 Beta", rows=[dict(id="2:1", page=10, kind="lesson", raw="Beta content.", text="Beta content.", words=2)]),
+            ],
+        )
+        write(root / f"book-v{VERSION}.json", book)
+        win = Studio()
+        win.setAttribute(Qt.WA_DontShowOnScreen, True)
+        win.loaded(book_key)
+        win.prefs["video"] = dict(enabled=True)
+        win.prefs["youtube_publish"] = dict(auto_publish=True)
+
+        # Verify QueueDialog builds live plan cleanly
+        with patch.object(youtube_auth, "connected_channel", return_value={"title": "Demo Channel"}):
+            dlg = QueueDialog(win)
+            self.assertEqual(dlg.plan["goal"], "youtube")
+            self.assertEqual(dlg.plan["to_run_count"], 2)
+            dlg.reject()
+
+            # Simulate full one-by-one queue where Ch 1 hits YouTube daily quota -> Ch 2 still renders MP4 locally!
+            dispatched = []
+
+            def fake_start(job):
+                win.busy = job
+                dispatched.append((job["action"], job.get("prefs", {}).get("chapters")))
+
+            with patch.object(win, "start", side_effect=fake_start):
+                plan = queue_engine.build_chapter_queue(root, book, win.prefs, yt_connected=True)
+                win.start_chapter_queue(plan, keep_rendering_on_quota=True)
+                # Step 1: Ch 1 render -> video -> publish (quota error!)
+                self.assertEqual(dispatched[-1], ("render", [0]))
+                win.completed(dict(path=str(root / "exports" / "ed001" / "book.m4b")), None)
+                self.assertEqual(dispatched[-1], ("youtube_video", [0]))
+                win.completed(dict(folder=str(root / "exports" / "ed001"), qa_overall="PASS"), None)
+                self.assertEqual(dispatched[-1], ("youtube_publish", [0]))
+                win.completed(None, "YouTube API error: uploadLimitExceeded daily limit reached")
+                self.assertTrue(win._queue_quota_paused)
+                # Step 2: Queue kept going to Ch 2 render -> video (and skipped Ch 2 YouTube publish cleanly!)
+                self.assertEqual(dispatched[-1], ("render", [1]))
+                win.completed(dict(path=str(root / "exports" / "ed002" / "book.m4b")), None)
+                self.assertEqual(dispatched[-1], ("youtube_video", [1]))
+                win.completed(dict(folder=str(root / "exports" / "ed002"), qa_overall="PASS"), None)
+                self.assertIsNone(win._queue_current)
+                self.assertIn("YouTube daily upload limit reached", win.status.text())
+        win.close()
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.

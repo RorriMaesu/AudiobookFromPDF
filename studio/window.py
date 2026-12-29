@@ -23,9 +23,104 @@ import speaker
 import check_audio
 import medical
 import music
+import queue_engine
 import video
 import youtube_auth
 import youtube_publish
+
+
+class QueueDialog(QDialog):
+    """One-click review dialog for rendering chapters one-by-one with smart auto-skip."""
+    def __init__(self, studio):
+        super().__init__(studio)
+        self.studio = studio
+        self.plan = None
+        self.setWindowTitle("Render all chapters one-by-one")
+        self.setMinimumWidth(560)
+        self.resize(610, 470)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
+        layout.addLayout(line(label("One-by-one chapter queue", "Large"), None, label("AUTO-SKIP", "Tag")))
+        intro = label(
+            "Processes one complete chapter at a time (saving each finished chapter before starting the next), "
+            "so you can stop anytime or run overnight without losing progress."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        self.goal_lbl = label("", "Mint")
+        layout.addWidget(self.goal_lbl)
+
+        self.skip_chk = QCheckBox("Automatically skip chapters already rendered / published (and resume mid-stage)")
+        self.skip_chk.setChecked(True)
+        self.skip_chk.toggled.connect(self._refresh)
+        layout.addWidget(self.skip_chk)
+
+        self.checked_only_chk = QCheckBox("Only queue chapters currently checked in the sidebar (off = whole book)")
+        self.checked_only_chk.setChecked(False)
+        self.checked_only_chk.toggled.connect(self._refresh)
+        layout.addWidget(self.checked_only_chk)
+
+        self.quota_keep_chk = QCheckBox("If YouTube daily upload limit is reached, keep rendering local MP4s overnight")
+        self.quota_keep_chk.setChecked(True)
+        layout.addWidget(self.quota_keep_chk)
+
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setMinimumHeight(180)
+        layout.addWidget(self.preview, 1)
+
+        cancel_btn = button("Cancel", self.reject)
+        self.start_btn = button("Start queue", self.accept, "Primary")
+        layout.addLayout(line(None, cancel_btn, self.start_btn))
+        self._refresh()
+
+    def _refresh(self):
+        yt_ok = bool(youtube_auth.connected_channel())
+        ch_filter = list(self.studio.prefs.get("chapters", [])) if self.checked_only_chk.isChecked() else None
+        self.plan = queue_engine.build_chapter_queue(
+            self.studio.root, self.studio.book, self.studio.prefs,
+            yt_connected=yt_ok, chapter_indices=ch_filter,
+            skip_completed=self.skip_chk.isChecked(),
+        )
+        goal_text = {
+            "youtube": "Active pipeline:  Audio  →  1080p Video + 12-pt QA  →  YouTube Auto-Publish + Playlist Sort",
+            "video": "Active pipeline:  Audio  →  1080p YouTube Video + 12-pt QA (local files)",
+            "audio": "Active pipeline:  Audiobook MP3 + M4B per chapter (local files)",
+        }[self.plan["goal"]]
+        self.goal_lbl.setText(goal_text)
+        self.quota_keep_chk.setVisible(self.plan["goal"] == "youtube")
+
+        lines = [
+            f"Ready to run:  {self.plan['to_run_count']} chapter(s) one-by-one",
+            f"Auto-skipped:  {self.plan['skipped_count']} chapter(s) already complete",
+            "",
+        ]
+        if self.plan["items"]:
+            lines.append("Queued order:")
+            for pos, item in enumerate(self.plan["items"], 1):
+                stage_note = {
+                    "render": "Full render",
+                    "youtube_video": "Resume at Video (audio already done)",
+                    "youtube_publish": "Resume at YouTube Upload (video already done)",
+                }[item["start_action"]]
+                lines.append(f"  {pos:2d}. {item['title']}  [{stage_note}]")
+        else:
+            lines.append("Every eligible chapter is already finished! Uncheck 'Automatically skip' to re-render.")
+
+        if self.plan["skipped"]:
+            lines.extend(["", "Already done (will skip):"])
+            for s in self.plan["skipped"]:
+                lines.append(f"  ✓  {s['title']}  ({s['reason']})")
+
+        self.preview.setPlainText("\n".join(lines))
+        self.start_btn.setEnabled(self.plan["to_run_count"] > 0)
+        self.start_btn.setText(
+            f"Start queue ({self.plan['to_run_count']} chapters)"
+            if self.plan["to_run_count"] != 1 else "Start queue (1 chapter)"
+        )
 
 
 def label(value, name="Hint"):
@@ -103,9 +198,20 @@ class Studio(QMainWindow):
         self.resize(1230, 860)
         self.setMinimumSize(1010, 700)
         self.book = self.prefs = self.current = self.busy = self.output = None
+        self.stopping = False
         self.pron_dialog = None
         self.music_dialog = None
         self.video_dialog = None
+        self._queue = []
+        self._queue_current = None
+        self._queue_goal = "audio"
+        self._queue_total = 0
+        self._queue_done = []
+        self._queue_skipped = []
+        self._queue_failed = []
+        self._queue_quota_paused = False
+        self._queue_keep_rendering_on_quota = True
+        self._queue_saved_chapters = None
         self.awake = AwakeGuard()
         self.player = QTimer(self, singleShot=True)
         self.player.timeout.connect(self.silence)
@@ -190,10 +296,12 @@ class Studio(QMainWindow):
         self.previous = button("Previous take", self.old_take)
         self.music_badge = button("♪  Music off", self.music_settings, "Quiet")
         self.music_badge.setToolTip("Configure automatic local background music and audio balancing (Ctrl+M).")
+        self.queue_all = button("Queue all", self.open_queue_dialog, "Quiet")
+        self.queue_all.setToolTip("Render every remaining chapter one-by-one (Audio → Video → YouTube), auto-skipping completed chapters.")
         self.create = button("Create audiobook", self.export, "Primary")
         dock.addLayout(line(label("  NARRATOR", "Tag"), self.voice, self.preview,
                             self.preview_with_music, self.retake, self.previous,
-                            None, self.music_badge, self.create))
+                            None, self.music_badge, self.queue_all, self.create))
         main.addWidget(self.dock)
         self.dock.hide()
         self.status = label(f"Private project data   /   {DATA}   ·   Press F1 for shortcuts")
@@ -362,8 +470,8 @@ class Studio(QMainWindow):
         layout.addWidget(self.more)
         filter_layout.addWidget(label("Individual passage choices override these settings."))
         filter_layout.addWidget(button("Done", self.filters.accept, "Primary"))
-        self.pick_unpub = button("Unpublished", self.pick_unpublished)
-        self.pick_unpub.setToolTip("Select only chapters not yet published to YouTube.")
+        self.pick_unpub = button("Remaining", self.pick_unpublished)
+        self.pick_unpub.setToolTip("Select only chapters not yet finished for your current mode (Audio / Video / YouTube).")
         layout.addLayout(line(label("Chapters", "Title"), None, button("All", lambda: self.pick(True)),
                               self.pick_unpub, button("Only this", lambda: self.pick(False))))
         self.list = QListWidget()
@@ -643,6 +751,7 @@ class Studio(QMainWindow):
             self.prefs.update(dialog.changes)
             self.save()
             self.update_video_ui()
+            self.refresh_chapter_badges()
             if video.defaults(self.prefs)["enabled"]:
                 self.message("Auto YouTube video enabled: clicking Create audiobook + video will build MP4, thumbnail, and chapter timestamps automatically.")
             else:
@@ -860,41 +969,57 @@ class Studio(QMainWindow):
             self.list.setCurrentRow(selected[0])
 
     def refresh_chapter_badges(self):
-        """Show live '✓ YT' badges on chapters already published to YouTube and show/hide Unpublished button."""
+        """Show live completion badges (✓ YT, ✓ Video, ✓ Audio) and show/hide the Remaining button."""
         if not self.book or not self.root:
             return
-        pub_map = youtube_publish.published_chapters_map(self.root)
+        statuses = queue_engine.scan_chapter_status(self.root, self.book)
+        goal = queue_engine.target_stage(self.prefs or {}, yt_connected=bool(youtube_auth.connected_channel()))
         self.list.blockSignals(True)
-        yt_count = 0
+        done_count = 0
         for i, c in enumerate(self.book["chapters"]):
             if i >= self.list.count():
                 break
             item = self.list.item(i)
+            st = statuses.get(i) or {}
             base_tip = f"{c['title']}   ·   starts on PDF page {c['rows'][0]['page']}"
-            ck = youtube_publish.normalize_chapter_key(c["title"])
-            entry = pub_map.get(ck)
-            if entry:
-                yt_count += 1
-                item.setText(f"{c['title']}   ✓ YT")
+            stage = st.get("stage", "none")
+            badge = st.get("badge", "")
+            if queue_engine.is_stage_complete(stage, goal):
+                done_count += 1
+            if stage == "youtube" and st.get("published"):
+                entry = st["published"]
+                item.setText(f"{c['title']}   {badge}")
                 item.setForeground(QColor("#087461"))
                 item.setToolTip(f"{base_tip}\nPublished on YouTube ({entry.get('privacy', 'public')}): {entry.get('watch_url', '')}")
+            elif stage == "video":
+                qa = f" (QA {st['qa_overall']})" if st.get("qa_overall") else ""
+                item.setText(f"{c['title']}   {badge}")
+                item.setForeground(QColor("#4f46e5"))
+                item.setToolTip(f"{base_tip}\n1080p video rendered locally{qa}: {st.get('video_path', '')}")
+            elif stage == "audio":
+                item.setText(f"{c['title']}   {badge}")
+                item.setForeground(QColor("#2563eb"))
+                item.setToolTip(f"{base_tip}\nAudiobook rendered locally: {st.get('audio_path', '')}")
             else:
                 item.setText(c["title"])
                 item.setForeground(QColor("#314561"))
                 item.setToolTip(base_tip)
         self.list.blockSignals(False)
-        self.pick_unpub.setVisible(yt_count > 0)
+        self.pick_unpub.setVisible(done_count > 0)
 
     def pick_unpublished(self):
         if not self.book or not self.root:
             return
-        pub_map = youtube_publish.published_chapters_map(self.root)
+        statuses = queue_engine.scan_chapter_status(self.root, self.book)
+        goal = queue_engine.target_stage(self.prefs or {}, yt_connected=bool(youtube_auth.connected_channel()))
         self.list.blockSignals(True)
         for i, c in enumerate(self.book["chapters"]):
             if i >= self.list.count():
                 break
-            ck = youtube_publish.normalize_chapter_key(c["title"])
-            self.list.item(i).setCheckState(Qt.Unchecked if ck in pub_map else Qt.Checked)
+            st = statuses.get(i) or {}
+            done = queue_engine.is_stage_complete(st.get("stage", "none"), goal)
+            is_matter = c["title"].casefold() in {"front matter", "back matter"}
+            self.list.item(i).setCheckState(Qt.Unchecked if (done or is_matter) else Qt.Checked)
         self.list.blockSignals(False)
         self.chapter_changed()
 
@@ -925,6 +1050,7 @@ class Studio(QMainWindow):
                            meta, estimate, "at 150 words per minute")
         self.scope.setText(f"{metrics.get('panels',0)} web panels found   ·   {len(self.prefs['overrides'])} manual choices")
         self.create.setEnabled(bool(words and self.voice.currentData()))
+        self.queue_all.setEnabled(bool(self.book and self.voice.currentData() and not self.busy))
         if words:
             self.update_video_ui()
         else:
@@ -1019,6 +1145,7 @@ class Studio(QMainWindow):
         self.export_button.setEnabled(not changed and not self.busy)
         self.setup_button.setEnabled(not changed and not self.busy)
         self.speech_button.setEnabled(not changed and not self.busy)
+        self.queue_all.setEnabled(bool(self.book and self.voice.currentData() and not changed and not self.busy))
         self.terms_button.setEnabled(not changed)
         self.update_check_button()
         for widget in (self.rows, self.view, self.search, self.list.parentWidget(), self.voice):
@@ -1129,9 +1256,124 @@ class Studio(QMainWindow):
         self.edited()
         self.render(key)
 
+    def open_queue_dialog(self):
+        if not self.book or self.busy:
+            return
+        if self.apply_text.isEnabled():
+            self.message("Save the current edit before starting the chapter queue.", True)
+            return
+        self.save()
+        self.refresh_chapter_badges()
+        dlg = QueueDialog(self)
+        accepted = dlg.exec() == QDialog.Accepted
+        plan = dlg.plan
+        keep_on_quota = dlg.quota_keep_chk.isChecked()
+        dlg.deleteLater()
+        if accepted and plan and plan["items"]:
+            self.start_chapter_queue(plan, keep_rendering_on_quota=keep_on_quota)
+
+    def start_chapter_queue(self, plan, keep_rendering_on_quota=True):
+        """Run a planned sequence of chapters strictly one-by-one, auto-skipping completed chapters."""
+        if not plan or not plan.get("items") or self.busy:
+            if plan and plan.get("skipped_count"):
+                self.message(f"All {plan['skipped_count']} chapter(s) are already complete — nothing new to render.")
+            return
+        self.save()
+        self._queue = list(plan["items"])
+        self._queue_current = None
+        self._queue_goal = plan["goal"]
+        self._queue_total = len(plan["items"])
+        self._queue_done = []
+        self._queue_skipped = list(plan.get("skipped") or [])
+        self._queue_failed = []
+        self._queue_quota_paused = False
+        self._queue_keep_rendering_on_quota = bool(keep_rendering_on_quota)
+        self._queue_saved_chapters = list(self.prefs.get("chapters", []))
+        self._advance_queue()
+
+    def _queue_prefix(self):
+        if not self._queue_current:
+            return ""
+        pos = self._queue_total - len(self._queue)
+        title = self._queue_current["title"]
+        short = title if len(title) <= 36 else (title[:35].rstrip() + "…")
+        return f"Queue {pos}/{self._queue_total}  ·  {short}  —  "
+
+    def _advance_queue(self):
+        if not self._queue:
+            self._finish_queue(stopped=False)
+            return
+        item = self._queue.pop(0)
+        self._queue_current = item
+        ch_idx = item["chapter_index"]
+        if 0 <= ch_idx < self.list.count():
+            self.list.setCurrentRow(ch_idx)
+        ch_prefs = dict(self.prefs, chapters=[ch_idx])
+        action = item["start_action"]
+        if action == "youtube_publish":
+            if self._queue_quota_paused:
+                self._queue_done.append(f"{item['title']} (video saved; YouTube quota paused)")
+                self._advance_queue()
+                return
+            self.start(dict(
+                action="youtube_publish", key=self.key, prefs=ch_prefs,
+                edition=item["resume_edition"], allow_duplicate=False,
+            ))
+        elif action == "youtube_video":
+            self.start(dict(
+                action="youtube_video", key=self.key, prefs=ch_prefs,
+                edition=item["resume_edition"],
+            ))
+        else:
+            self.start(dict(
+                action="render", key=self.key, prefs=ch_prefs,
+                voice=self.voice.currentData(), only=None,
+            ))
+
+    def _finish_queue(self, stopped=False):
+        done_n = len(self._queue_done)
+        skip_n = len(self._queue_skipped)
+        fail_n = len(self._queue_failed)
+        total_n = self._queue_total
+        quota_hit = self._queue_quota_paused
+        saved_ch = self._queue_saved_chapters
+
+        self._queue = []
+        self._queue_current = None
+        self._queue_total = 0
+        self._queue_saved_chapters = None
+        if saved_ch is not None and self.prefs is not None:
+            self.prefs["chapters"] = saved_ch
+        self.refresh_chapter_badges()
+
+        bits = [f"{done_n} of {total_n} finished" if stopped or fail_n else f"{done_n} chapter(s) finished"]
+        if skip_n:
+            bits.append(f"{skip_n} already done (skipped)")
+        if quota_hit:
+            bits.append("YouTube daily upload limit reached (local MP4s saved)")
+        if fail_n:
+            first_fail = self._queue_failed[0][0]
+            bits.append(f"{fail_n} needed review ({first_fail})")
+        head = "Queue stopped" if stopped else "Chapter queue complete"
+        tail = " Completed chapters are saved — click Queue all anytime to resume." if (stopped or quota_hit or fail_n) else ""
+        self.message(f"{head}: {' · '.join(bits)}.{tail}", error=bool(fail_n and not stopped and not done_n))
+
     def export(self):
         if self.apply_text.isEnabled():
             self.message("Save the current edit before exporting.", True)
+            return
+        # When Video / YouTube mode is ON with multiple chapters selected, run one-by-one with smart auto-skip!
+        selected = [i for i, _, _ in selection(self.book, self.prefs)]
+        if video.defaults(self.prefs)["enabled"] and len(selected) > 1:
+            yt_ok = bool(youtube_auth.connected_channel())
+            plan = queue_engine.build_chapter_queue(
+                self.root, self.book, self.prefs, yt_connected=yt_ok,
+                chapter_indices=selected, skip_completed=True,
+            )
+            if not plan["items"]:
+                self.message(f"All {plan['skipped_count']} selected chapter(s) are already complete! Use Queue all to re-render.")
+                return
+            self.start_chapter_queue(plan, keep_rendering_on_quota=True)
             return
         self.render(None)
 
@@ -1181,7 +1423,7 @@ class Studio(QMainWindow):
         self.bar.setRange(0, 0)
         self.stop.setEnabled(True)
         self.stop.show()
-        self.message({"scan": "Opening PDF…", "verify": "Preparing the audio check…",
+        self.message(self._queue_prefix() + {"scan": "Opening PDF…", "verify": "Preparing the audio check…",
                       "music_bed": "Preparing local background music…",
                       "youtube_video": "Building YouTube study video…",
                       "youtube_prepare": "AI Copywriter & Vision Thumbnail Lab working…",
@@ -1190,7 +1432,7 @@ class Studio(QMainWindow):
         self.worker.start(program, job, key)
 
     def progress(self, done, total, text):
-        self.message(text)
+        self.message(self._queue_prefix() + text)
         if self.pron_dialog:
             self.pron_dialog.status.setText(text)
         if self.music_dialog:
@@ -1235,6 +1477,61 @@ class Studio(QMainWindow):
         self.stop.hide()
         auto_video_edition = None
         auto_publish_edition = None
+        queue_active = self._queue_current is not None
+        if queue_active:
+            cur_item = self._queue_current
+            ch_prefs = dict(self.prefs, chapters=[cur_item["chapter_index"]])
+            if self.stopping and not self.result:
+                self._finish_queue(stopped=True)
+                return
+            if not self.result:
+                err_txt = self.failure or "Worker closed unexpectedly."
+                if job["action"] == "youtube_publish" and queue_engine.is_youtube_quota_error(err_txt):
+                    self._queue_quota_paused = True
+                    if self._queue_keep_rendering_on_quota:
+                        self._queue_done.append(f"{cur_item['title']} (MP4 saved; YouTube quota reached)")
+                        self.refresh_chapter_badges()
+                        self._advance_queue()
+                        return
+                    self._finish_queue(stopped=True)
+                    return
+                self._queue_failed.append((cur_item["title"], err_txt))
+                self.refresh_chapter_badges()
+                self._advance_queue()
+                return
+            if job["action"] == "render":
+                self.output = Path(self.result["path"]).parent
+                self.files.setEnabled(True)
+                self.refresh_chapter_badges()
+                if self._queue_goal in ("video", "youtube"):
+                    self.start(dict(action="youtube_video", key=self.key, prefs=ch_prefs, edition=self.output.name))
+                else:
+                    self._queue_done.append(cur_item["title"])
+                    self._advance_queue()
+                return
+            if job["action"] == "youtube_video":
+                self.output = Path(self.result["folder"])
+                self.files.setEnabled(True)
+                self.refresh_chapter_badges()
+                qa_ov = self.result.get("qa_overall", "")
+                if (self._queue_goal == "youtube"
+                        and not self._queue_quota_paused
+                        and youtube_auth.connected_channel()
+                        and qa_ov != "FAIL"):
+                    self.start(dict(action="youtube_publish", key=self.key, prefs=ch_prefs,
+                                    edition=self.output.name, allow_duplicate=False))
+                else:
+                    if qa_ov == "FAIL":
+                        self._queue_failed.append((cur_item["title"], "Video QA failed; held back from upload."))
+                    else:
+                        self._queue_done.append(cur_item["title"])
+                    self._advance_queue()
+                return
+            if job["action"] == "youtube_publish":
+                self.refresh_chapter_badges()
+                self._queue_done.append(cur_item["title"])
+                self._advance_queue()
+                return
         if self.stopping and not self.result:
             if job["action"] == "verify":
                 self.message("Audio check stopped. Choose the same check to resume with saved results.")
@@ -1259,6 +1556,7 @@ class Studio(QMainWindow):
         elif job["action"] == "youtube_video":
             self.output = Path(self.result["folder"])
             self.files.setEnabled(True)
+            self.refresh_chapter_badges()
             kind = "2-minute YouTube preview MP4" if self.result.get("preview") else "1080p YouTube MP4, thumbnail & chapter timestamps"
             figs = self.result.get("total_figures", 0)
             art = self.result.get("art_engine", "local art")
@@ -1315,6 +1613,7 @@ class Studio(QMainWindow):
             self.output = Path(self.result["path"]).parent
             self.files.setEnabled(True)
             self.update_check_button()
+            self.refresh_chapter_badges()
             extra = f" Copied to {self.result['copied_to']}." if self.result.get("copied_to") else ""
             if video.defaults(self.prefs)["enabled"]:
                 auto_video_edition = self.output.name

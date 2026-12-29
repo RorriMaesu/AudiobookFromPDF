@@ -13,7 +13,7 @@ hiddenimports = [
     "audio", "check_audio", "diagnostics", "director", "export_ui", "findings", "jobs",
     "medical", "mixing", "model_manager", "music", "music_ui", "narration",
     "onboarding_ui", "pacing", "policy", "power", "pronunciation_ui",
-    "qwen_fast", "reader", "review", "setup_ui", "speaker", "speech_diff",
+    "queue_engine", "qwen_fast", "reader", "review", "setup_ui", "speaker", "speech_diff",
     "speech_options", "speech_scan", "storage", "tables", "terms", "theme", "thumbnail_lab",
     "tutorial_ui", "video", "video_ui", "window", "worker", "youtube_ai", "youtube_auth",
     "youtube_publish", "youtube_ui", "win32com.client", "win32com.client.dynamic", "pywintypes",
