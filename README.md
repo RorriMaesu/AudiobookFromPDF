@@ -44,7 +44,7 @@ Turn any chapter audiobook into a ready-to-upload **1080p YouTube study video** 
 ![YouTube video studio dialog showing Dark Study theme, Qwen-Image 2.1 GPU artwork, synced PDF diagrams, live captions, and companion study app settings.](docs/screens/youtube-video.png)
 
 - **100% medically/technically accurate PDF diagrams:** Automatically extracts real labeled figures (`Figure X.Y`) directly from your source PDF at 220 DPI (preserving captions and credits) and switches the main stage right when the narrator references each figure.
-- **Local Qwen-Image 2.1 artwork (zero OOM) + instant CPU fallback:** Generates cohesive chapter and section backdrops locally in an isolated GPU subprocess (stage-by-stage CLIP → DiT → VAE unloading, ~9.2 GB peak VRAM, cached by hash) or falls back instantaneously to painted editorial canvases on CPU-only PCs.
+- **Local GPU artwork (Z-Image-Turbo · FLUX.2 [klein] 4B · Qwen-Image 2.1) + instant CPU fallback:** Select your preferred local image generator right inside **YouTube video** (`Ctrl+Y`) or download fast Apache-2.0 models (**Z-Image-Turbo 6B** at ~3s/image, **FLUX.2 [klein] 4B** at ~1.5s/image) directly into any drive/folder via **Models & storage → Download AI Models**. Runs in an isolated zero-OOM subprocess with hash caching, or falls back instantaneously to painted editorial canvases on CPU-only PCs.
 - **Ready to upload in one click:** Outputs `1080p MP4` (with live synced captions & stereo waveform), a `1280×720 Thumbnail.png`, and `YouTube.txt` pre-filled with clickable **YouTube Chapter Timestamps**, your companion study link, and auto-detected **OpenStax / Creative Commons** attribution.
 
 ## Easy Windows installer, storage choice & in-app model manager

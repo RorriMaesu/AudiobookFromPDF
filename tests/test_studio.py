@@ -1739,6 +1739,48 @@ class YouTubeVideoTests(unittest.TestCase):
         self.assertEqual(window.create.text(), "Create audiobook + video")
         window.close()
 
+    def test_multi_image_model_discovery_and_shared_encoder_cleanup(self):
+        import model_manager
+        import storage
+        import video
+
+        base = storage.directory(DATA / "test-image-models")
+        fake_comfy = base / "FakeComfy"
+        (fake_comfy / "python_embeded").mkdir(parents=True, exist_ok=True)
+        (fake_comfy / "python_embeded" / "python.exe").write_bytes(b"")
+        (fake_comfy / "ComfyUI" / "comfy").mkdir(parents=True, exist_ok=True)
+        (fake_comfy / "ComfyUI" / "comfy" / "sd.py").write_text("# stub", encoding="utf8")
+
+        mroot = base / "MyModels"
+        im = mroot / "image_models"
+        (im / "diffusion_models").mkdir(parents=True, exist_ok=True)
+        (im / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (im / "vae").mkdir(parents=True, exist_ok=True)
+        (im / "diffusion_models" / "z_image_turbo_int8_convrot.safetensors").write_bytes(b"z")
+        (im / "diffusion_models" / "flux-2-klein-4b.safetensors").write_bytes(b"f")
+        (im / "text_encoders" / "qwen_3_4b_fp8_mixed.safetensors").write_bytes(b"q3")
+        (im / "vae" / "ae.safetensors").write_bytes(b"ae")
+        (im / "vae" / "flux2-vae.safetensors").write_bytes(b"f2v")
+
+        orig_models = storage.MODELS_DIR
+        try:
+            storage.MODELS_DIR = mroot
+            write(DATA / "music.json", {"portable": str(fake_comfy)})
+            found = video.discover_image_models()
+            self.assertIn("z_image_turbo", found)
+            self.assertIn("flux2_klein_4b", found)
+            # Auto picks Z-Image-Turbo first as best quality/speed default
+            self.assertEqual(video.best_image_model("auto")["arch"], "z_image_turbo")
+            self.assertEqual(video.best_image_model("flux2_klein_4b")["arch"], "flux2_klein_4b")
+            # Removing FLUX.2 Klein must preserve shared qwen_3_4b_fp8_mixed.safetensors used by Z-Image-Turbo!
+            model_manager.remove_pack("flux2_klein_4b", mroot)
+            self.assertFalse((im / "diffusion_models" / "flux-2-klein-4b.safetensors").exists())
+            self.assertTrue((im / "text_encoders" / "qwen_3_4b_fp8_mixed.safetensors").is_file())
+            self.assertIn("z_image_turbo", video.discover_image_models())
+        finally:
+            storage.MODELS_DIR = orig_models
+            (DATA / "music.json").unlink(missing_ok=True)
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.

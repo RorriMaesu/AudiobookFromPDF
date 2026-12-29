@@ -107,7 +107,7 @@ def defaults(prefs=None):
             base["companion_url"] = sticky["companion_url"]
     if base["theme"] not in THEMES:
         base["theme"] = "dark"
-    if base["art_engine"] not in {"auto", "qwen_image", "canvas"}:
+    if base["art_engine"] not in {"auto", "z_image_turbo", "flux2_klein_4b", "qwen_image", "canvas"}:
         base["art_engine"] = "auto"
     if base["resolution"] not in {"1080p", "720p"}:
         base["resolution"] = "1080p"
@@ -126,18 +126,25 @@ def _portable_root(override=None):
     return None
 
 
-def discover_qwen_image(override=None):
-    """Locate local Qwen-Image 2.1 weights in the managed models folder or linked ComfyUI install."""
+def discover_image_models(override=None):
+    """Locate installed local image generation models (Z-Image-Turbo, FLUX.2 Klein 4B, Qwen-Image 2.1)."""
     root = _portable_root(override)
     if not root:
-        return None
+        return {}
     py = root / "python_embeded" / "python.exe"
     comfy = root / "ComfyUI"
-    if not (py.is_file() and (comfy / "comfy" / "text_encoders" / "qwen_image21.py").is_file()):
-        return None
+    if not (py.is_file() and (comfy / "comfy" / "sd.py").is_file()):
+        return {}
+
+    search_roots = (
+        storage.MODELS_DIR / "image_models",
+        storage.MODELS_DIR / "qwen_image",
+        storage.MODELS_DIR,
+        comfy / "models",
+    )
 
     def pick(sub, patterns):
-        for base in (storage.MODELS_DIR / "qwen_image", storage.MODELS_DIR, comfy / "models"):
+        for base in search_roots:
             folder = base / sub
             if not folder.is_dir():
                 continue
@@ -147,33 +154,101 @@ def discover_qwen_image(override=None):
                     return matches[0]
         return None
 
-    unet = pick("diffusion_models", ("qwen_image_2.1_int8*.safetensors", "qwen_image_2.1*.safetensors"))
-    clip = pick("text_encoders", ("qwen3vl_8b*.safetensors",))
-    vae = pick("vae", ("qwen_image_2.1_vae*.safetensors",))
-    if not (unet and clip and vae):
+    found = {}
+
+    # 1. Z-Image-Turbo (6B · 8 steps · CFG 1.0 · ~2-4s/img)
+    z_unet = pick("diffusion_models", (
+        "z_image_turbo_int8*.safetensors", "z_image_turbo_nvfp4*.safetensors",
+        "z_image_turbo_bf16*.safetensors", "z_image_turbo*.safetensors",
+    ))
+    z_clip = pick("text_encoders", ("qwen_3_4b_fp8*.safetensors", "qwen_3_4b*.safetensors"))
+    z_vae = pick("vae", ("ae.safetensors",))
+    if z_unet and z_clip and z_vae:
+        fp = hashlib.sha256(
+            json.dumps([(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in (z_unet, z_clip, z_vae)]).encode("utf8")
+        ).hexdigest()[:16]
+        found["z_image_turbo"] = dict(
+            arch="z_image_turbo",
+            python=py, comfy=comfy, unet=z_unet, clip=z_clip, vae=z_vae,
+            clip_type="LUMINA2", latent_channels=16, downscale=8,
+            steps=8, cfg=1.0, max_art=6,
+            label="Z-Image-Turbo (6B · 8 steps · ~3s/img)",
+            fingerprint=fp,
+        )
+
+    # 2. FLUX.2 [klein] 4B (4 steps · CFG 1.0 · ~1.5s/img)
+    f2_unet = pick("diffusion_models", ("flux-2-klein-4b*.safetensors", "flux2-klein-4b*.safetensors"))
+    f2_clip = pick("text_encoders", ("qwen_3_4b_fp8*.safetensors", "qwen_3_4b*.safetensors", "qwen_3_4b_fp4*.safetensors"))
+    f2_vae = pick("vae", ("flux2-vae.safetensors", "flux2_vae*.safetensors"))
+    if f2_unet and f2_clip and f2_vae:
+        fp = hashlib.sha256(
+            json.dumps([(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in (f2_unet, f2_clip, f2_vae)]).encode("utf8")
+        ).hexdigest()[:16]
+        found["flux2_klein_4b"] = dict(
+            arch="flux2_klein_4b",
+            python=py, comfy=comfy, unet=f2_unet, clip=f2_clip, vae=f2_vae,
+            clip_type="FLUX2", latent_channels=128, downscale=16,
+            steps=4, cfg=1.0, max_art=6,
+            label="FLUX.2 [klein] 4B (4 steps · ~1.5s/img)",
+            fingerprint=fp,
+        )
+
+    # 3. Qwen-Image 2.1 (high-fidelity editorial · 14 steps · CFG 3.5)
+    q_unet = pick("diffusion_models", ("qwen_image_2.1_int8*.safetensors", "qwen_image_2.1*.safetensors"))
+    q_clip = pick("text_encoders", ("qwen3vl_8b*.safetensors",))
+    q_vae = pick("vae", ("qwen_image_2.1_vae*.safetensors",))
+    if q_unet and q_clip and q_vae:
+        fp = hashlib.sha256(
+            json.dumps([(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in (q_unet, q_clip, q_vae)]).encode("utf8")
+        ).hexdigest()[:16]
+        found["qwen_image"] = dict(
+            arch="qwen_image",
+            python=py, comfy=comfy, unet=q_unet, clip=q_clip, vae=q_vae,
+            clip_type="QWEN_IMAGE", latent_channels=64, downscale=16,
+            steps=14, cfg=3.5, max_art=3,
+            label="Qwen-Image 2.1   ·   Local GPU",
+            fingerprint=fp,
+        )
+
+    return found
+
+
+def discover_qwen_image(override=None):
+    """Backwards-compatible helper returning Qwen-Image 2.1 metadata if installed."""
+    return discover_image_models(override).get("qwen_image")
+
+
+def best_image_model(requested="auto", override=None):
+    """Pick the requested image generator, or the fastest installed GPU model for 'auto'."""
+    models = discover_image_models(override)
+    if requested == "canvas":
         return None
-    fp = hashlib.sha256(
-        json.dumps([(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in (unet, clip, vae)]).encode("utf8")
-    ).hexdigest()[:16]
-    return dict(
-        python=py,
-        comfy=comfy,
-        unet=unet,
-        clip=clip,
-        vae=vae,
-        label="Qwen-Image 2.1   ·   Local GPU",
-        fingerprint=fp,
-    )
+    if requested in models:
+        return models[requested]
+    if requested == "auto":
+        for pref in ("z_image_turbo", "flux2_klein_4b", "qwen_image"):
+            if pref in models:
+                return models[pref]
+    return None
 
 
 def art_engines():
+    models = discover_image_models()
+    best = best_image_model("auto")
     available = {}
-    qi = discover_qwen_image()
-    if qi:
-        available["auto"] = f"Auto ({qi['label']})"
-        available["qwen_image"] = qi["label"]
+    if best:
+        available["auto"] = f"Auto (Fastest: {best['label']})"
     else:
         available["auto"] = "Auto (Editorial Canvas  ·  Instant CPU)"
+    for key, title in (
+        ("z_image_turbo", "Z-Image-Turbo 6B (~3s/img · Recommended)"),
+        ("flux2_klein_4b", "FLUX.2 [klein] 4B (~1.5s/img · Fastest)"),
+        ("qwen_image", "Qwen-Image 2.1 (High-Fidelity · Slower)"),
+    ):
+        if key in models:
+            available[key] = f"●  {title}"
+        else:
+            available[key] = f"○  {title}  [Download in Models]"
     available["canvas"] = "Editorial Canvas   ·   Instant CPU (0 MB VRAM)"
     return available
 
@@ -385,8 +460,8 @@ def _art_prompt(topic, book_title, theme, variant=0):
     )
 
 
-def _run_qwen_image_worker(job_file):
-    """Isolated child-process entry point for local Qwen-Image 2.1 generation (zero-OOM staging)."""
+def _run_image_gen_worker(job_file):
+    """Isolated child-process image generator supporting Z-Image-Turbo, FLUX.2 Klein 4B, and Qwen-Image 2.1."""
     spec = json.loads(Path(job_file).read_text("utf8"))
     os.environ["COMFYUI_SKIP_STARTUP_CHECKS"] = "1"
     comfy_dir = Path(spec["comfy"])
@@ -409,19 +484,25 @@ def _run_qwen_image_worker(job_file):
 
     items = spec["items"]
     total = len(items)
-    steps = int(spec.get("steps", 14))
+    arch = spec.get("arch", "qwen_image")
+    model_name = spec.get("label", arch)
+    steps = int(spec.get("steps", 8))
+    cfg_scale = float(spec.get("cfg", 1.0))
+    channels = int(spec.get("latent_channels", 16))
+    downscale = int(spec.get("downscale", 8))
+    clip_type = getattr(comfy.sd.CLIPType, spec.get("clip_type", "LUMINA2"))
     w, h = int(spec.get("width", 1280)), int(spec.get("height", 720))
     neg = "text, letters, numbers, words, labels, watermark, signature, blurry, messy, low quality"
 
     def emit(done, msg):
         print("VIDEO_ART " + json.dumps(dict(done=done, total=total * 3, status=msg)), flush=True)
 
-    emit(0, f"Loading Qwen-Image 2.1 text encoder for {total} artwork(s)…")
-    clip = comfy.sd.load_clip(ckpt_paths=[spec["clip"]], clip_type=comfy.sd.CLIPType.QWEN_IMAGE)
-    neg_cond = clip.encode_from_tokens_scheduled(clip.tokenize(neg))
+    emit(0, f"Loading {model_name} text encoder for {total} artwork(s)…")
+    clip = comfy.sd.load_clip(ckpt_paths=[spec["clip"]], clip_type=clip_type)
+    neg_cond = clip.encode_from_tokens_scheduled(clip.tokenize(neg if cfg_scale > 1.0 else ""))
     pos_conds = []
     for idx, item in enumerate(items, 1):
-        emit(idx, f"Encoding artwork prompt {idx} of {total}")
+        emit(idx, f"Encoding prompt {idx} of {total} ({model_name})")
         pos_conds.append(clip.encode_from_tokens_scheduled(clip.tokenize(item["prompt"])))
     del clip
     mm.unload_all_models()
@@ -430,17 +511,17 @@ def _run_qwen_image_worker(job_file):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    emit(total, "Loading Qwen-Image 2.1 diffusion model…")
+    emit(total, f"Loading {model_name} diffusion model…")
     model = comfy.sd.load_diffusion_model(spec["unet"])
     latents_out = []
     for idx, (item, pos_cond) in enumerate(zip(items, pos_conds), 1):
-        emit(total + idx - 1, f"Generating local artwork {idx} of {total} ({w}×{h})…")
-        latent = torch.zeros([1, 64, h // 16, w // 16], device=mm.intermediate_device())
+        emit(total + idx - 1, f"Generating artwork {idx} of {total} with {model_name} ({steps} steps)…")
+        latent = torch.zeros([1, channels, h // downscale, w // downscale], device=mm.intermediate_device())
         seed = int(item["seed"])
         noise = comfy.sample.prepare_noise(latent, seed)
         with torch.inference_mode():
             samples = comfy.sample.sample(
-                model, noise, steps=steps, cfg=3.5, sampler_name="euler", scheduler="simple",
+                model, noise, steps=steps, cfg=cfg_scale, sampler_name="euler", scheduler="simple",
                 positive=pos_cond, negative=neg_cond, latent_image=latent, denoise=1.0,
                 disable_noise=False, start_step=None, last_step=None, force_full_denoise=True,
                 noise_mask=None, callback=None, disable_pbar=True, seed=seed,
@@ -454,14 +535,13 @@ def _run_qwen_image_worker(job_file):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    emit(total * 2, "Decoding artwork images…")
+    emit(total * 2, f"Decoding {total} artwork image(s)…")
     vae_sd = comfy.utils.load_torch_file(spec["vae"])
     vae = comfy.sd.VAE(sd=vae_sd)
     del vae_sd
     for idx, (item, samples) in enumerate(zip(items, latents_out), 1):
         with torch.inference_mode():
             img = vae.decode(samples)
-        # Qwen-Image 2.1 VAE can output 4 channels (RGBA); save clean RGB PNG.
         arr = (img[0, :, :, :3].clamp(0, 1).cpu().numpy() * 255.0).astype(np.uint8)
         out_path = Path(item["output"])
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -478,10 +558,15 @@ def _run_qwen_image_worker(job_file):
 
 
 def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, cancelled=lambda: False):
-    """Return cached or freshly generated local artworks (one per topic slot, up to 3 per chapter)."""
+    """Return cached or freshly generated local artworks using the selected or fastest local image model."""
     art_dir = directory(storage.DATA / "video_art")
-    qi = discover_qwen_image() if cfg["art_engine"] in {"auto", "qwen_image"} else None
-    if not qi:
+    chosen = best_image_model(cfg["art_engine"])
+    if not chosen:
+        if cfg["art_engine"] in {"z_image_turbo", "flux2_klein_4b", "qwen_image"}:
+            raise StudioError(
+                f"The selected image model ({cfg['art_engine']}) is not installed yet. "
+                "Open Models & storage -> Download AI Models to install it, or switch Section artwork to Auto."
+            )
         return [None] * len(topics), "Editorial Canvas (CPU)"
 
     outputs = []
@@ -490,7 +575,7 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
         prompt = _art_prompt(topic, book_title, cfg["theme"], variant=idx)
         seed = int(hashlib.sha256(f"{topic}:{idx}:{cfg['theme']}".encode("utf8")).hexdigest()[:8], 16)
         key = hashlib.sha256(
-            json.dumps([prompt, seed, cfg["art_steps"], qi["fingerprint"]]).encode("utf8")
+            json.dumps([chosen["arch"], prompt, seed, chosen["steps"], chosen["fingerprint"]]).encode("utf8")
         ).hexdigest()[:20]
         target = safe(art_dir / f"{key}.png")
         outputs.append(str(target))
@@ -498,20 +583,26 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
             pending.append(dict(prompt=prompt, seed=seed, output=str(target)))
 
     if not pending:
-        return outputs, "Qwen-Image 2.1 (cached)"
+        return outputs, f"{chosen['label']} (cached)"
 
     if cancelled():
         raise StudioError("Video generation stopped.")
 
-    job_file = safe(directory(storage.DATA / "temp") / f"qwen_art_{os.getpid()}.json")
+    job_file = safe(directory(storage.DATA / "temp") / f"image_art_{os.getpid()}.json")
     write(job_file, dict(
-        comfy=str(qi["comfy"]),
-        unet=str(qi["unet"]),
-        clip=str(qi["clip"]),
-        vae=str(qi["vae"]),
+        arch=chosen["arch"],
+        label=chosen["label"],
+        comfy=str(chosen["comfy"]),
+        unet=str(chosen["unet"]),
+        clip=str(chosen["clip"]),
+        vae=str(chosen["vae"]),
+        clip_type=chosen["clip_type"],
+        latent_channels=chosen["latent_channels"],
+        downscale=chosen["downscale"],
         width=1280,
         height=720,
-        steps=cfg["art_steps"],
+        steps=chosen["steps"],
+        cfg=chosen["cfg"],
         items=pending,
     ))
     env = dict(
@@ -525,11 +616,11 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
     if not script_path.is_file():
         script_path = Path(__file__).resolve()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    stderr_log = safe(directory(storage.DATA / "logs") / "qwen-image-worker.stderr.log")
+    stderr_log = safe(directory(storage.DATA / "logs") / "image-gen-worker.stderr.log")
     try:
         with stderr_log.open("w", encoding="utf8") as err_fh:
             proc = subprocess.Popen(
-                [str(qi["python"]), "-B", "-u", str(script_path), "--qwen-image", str(job_file)],
+                [str(chosen["python"]), "-B", "-u", str(script_path), "--image-gen", str(job_file)],
                 env=env, stdout=subprocess.PIPE, stderr=err_fh, text=True, bufsize=1,
                 creationflags=flags,
             )
@@ -547,10 +638,10 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
             if rc != 0:
                 if cfg["art_engine"] == "auto":
                     return [None] * len(topics), "Editorial Canvas (CPU fallback)"
-                raise StudioError("Qwen-Image 2.1 failed to generate artwork. Check logs/qwen-image-worker.stderr.log.")
+                raise StudioError(f"{chosen['label']} failed to generate artwork. Check logs/image-gen-worker.stderr.log.")
     finally:
         job_file.unlink(missing_ok=True)
-    return outputs, "Qwen-Image 2.1 (Local GPU)"
+    return outputs, chosen["label"]
 
 
 def _ensure_qt():
@@ -1295,10 +1386,12 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
             if pages:
                 figures = extract_chapter_figures(pdf_path, min(pages), max(pages), staging / f"figs_{track_num:03}")
 
-        # 2. Prepare editorial artworks (up to 3 unique prompts per chapter: Hero + 2 sections)
+        # 2. Prepare editorial artworks (up to 6 for fast turbo models, up to 3 for slower models)
+        active_model = best_image_model(cfg["art_engine"])
+        max_art = active_model["max_art"] if active_model else 3
         sec_titles = [ch_title]
         for _, lbl in marks[1:]:
-            if lbl not in sec_titles and len(sec_titles) < 3:
+            if lbl not in sec_titles and len(sec_titles) < max_art:
                 sec_titles.append(lbl)
         artworks, art_engine_used = ensure_artworks(
             sec_titles, book["title"], cfg,
@@ -1389,5 +1482,5 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--qwen-image":
-        sys.exit(_run_qwen_image_worker(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] in {"--image-gen", "--qwen-image"}:
+        sys.exit(_run_image_gen_worker(sys.argv[2]))

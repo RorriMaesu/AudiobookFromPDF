@@ -52,10 +52,11 @@ class VideoDialog(QDialog):
         self.theme.setCurrentIndex(max(0, self.theme.findData(self.cfg["theme"])))
 
         self.art_engine = QComboBox()
-        for eid, title in video.art_engines().items():
-            self.art_engine.addItem(title, eid)
-        idx = self.art_engine.findData(self.cfg["art_engine"])
-        self.art_engine.setCurrentIndex(max(0, idx))
+        self._populate_art_engines(self.cfg["art_engine"])
+        self.download_models_btn = button("Download / choose folder…", self._open_model_downloader, "Quiet")
+        self.download_models_btn.setToolTip(
+            "Download fast local image models (Z-Image-Turbo, FLUX.2 Klein 4B) and choose which drive/folder to install them in."
+        )
 
         self.resolution = QComboBox()
         self.resolution.addItem("1080p Full HD (1920 × 1080 · Recommended)", "1080p")
@@ -64,8 +65,8 @@ class VideoDialog(QDialog):
 
         grid.addWidget(label("Visual theme"), 0, 0)
         grid.addWidget(self.theme, 0, 1)
-        grid.addWidget(label("Section artwork"), 1, 0)
-        grid.addWidget(self.art_engine, 1, 1)
+        grid.addWidget(label("Image model"), 1, 0)
+        grid.addLayout(line((self.art_engine, 1), self.download_models_btn), 1, 1)
         grid.addWidget(label("Resolution"), 2, 0)
         grid.addWidget(self.resolution, 2, 1)
         grid.setColumnStretch(1, 1)
@@ -147,6 +148,30 @@ class VideoDialog(QDialog):
         self.save_btn.setDefault(True)
         self._last_folder = None
 
+    def _populate_art_engines(self, selected=None):
+        current = selected if selected is not None else self.art_engine.currentData()
+        self.art_engine.blockSignals(True)
+        self.art_engine.clear()
+        for eid, title in video.art_engines().items():
+            self.art_engine.addItem(title, eid)
+        idx = self.art_engine.findData(current)
+        self.art_engine.setCurrentIndex(max(0, idx))
+        self.art_engine.blockSignals(False)
+
+    def _open_model_downloader(self):
+        if self.running:
+            return
+        from setup_ui import SetupDialog
+        chosen = self.art_engine.currentData()
+        target_pack = chosen if chosen in {"z_image_turbo", "flux2_klein_4b"} else "z_image_turbo"
+        dlg = SetupDialog(self.studio, select_pack=target_pack)
+        dlg.exec()
+        dlg.deleteLater()
+        self._populate_art_engines()
+        models = video.discover_image_models()
+        if target_pack in models:
+            self.status.setText(f"{models[target_pack]['label']} is installed in {storage.MODELS_DIR} and ready to use.")
+
     def _browse_pdf(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose source PDF for textbook figures",
                                               self.source_pdf.text(), "PDF files (*.pdf)")
@@ -185,6 +210,17 @@ class VideoDialog(QDialog):
     def _run_video(self, preview_seconds=None):
         if self.running or not self.edition:
             return
+        cfg = self._collect()
+        if cfg["art_engine"] in {"z_image_turbo", "flux2_klein_4b", "qwen_image"}:
+            if cfg["art_engine"] not in video.discover_image_models():
+                reply = QMessageBox.question(
+                    self, "Image model not installed yet",
+                    "The selected local image generator is not downloaded yet.\n\n"
+                    "Open the Model Downloader now to choose a folder and download it?",
+                )
+                if reply == QMessageBox.Yes:
+                    self._open_model_downloader()
+                return
         cfg = self._persist()
         self.running = True
         self.preview_btn.setEnabled(False)

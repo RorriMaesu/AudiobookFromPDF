@@ -45,8 +45,44 @@ class ModelPack:
 
 _ACE_BASE = "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files"
 _QWEN_BASE = "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main"
+_ZIMAGE_BASE = "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files"
+_FLUX2_KLEIN_BASE = "https://huggingface.co/Comfy-Org/flux2-klein/resolve/main/split_files"
 
 CATALOG = (
+    ModelPack(
+        id="z_image_turbo",
+        name="Z-Image-Turbo 6B (Fast Video Art)",
+        category="Video Artwork",
+        hardware="NVIDIA GPU (8–16 GB VRAM · ~3s/img)",
+        license="Apache-2.0",
+        summary="8-step high-quality local image generator for YouTube chapter backdrops and thumbnails. Best balance of speed and visual quality.",
+        subdir="image_models",
+        files=(
+            ModelFile("diffusion_models/z_image_turbo_int8_convrot.safetensors",
+                      f"{_ZIMAGE_BASE}/diffusion_models/z_image_turbo_int8_convrot.safetensors", 5914),
+            ModelFile("text_encoders/qwen_3_4b_fp8_mixed.safetensors",
+                      f"{_ZIMAGE_BASE}/text_encoders/qwen_3_4b_fp8_mixed.safetensors", 5371),
+            ModelFile("vae/ae.safetensors",
+                      f"{_ZIMAGE_BASE}/vae/ae.safetensors", 320),
+        ),
+    ),
+    ModelPack(
+        id="flux2_klein_4b",
+        name="FLUX.2 [klein] 4B (Ultra-Fast Video Art)",
+        category="Video Artwork",
+        hardware="NVIDIA GPU (12–16 GB VRAM · ~1.5s/img)",
+        license="Apache-2.0",
+        summary="4-step distilled Black Forest Labs image generator for near-instant YouTube thumbnails and section slides. Shares Qwen3-4B encoder with Z-Image-Turbo.",
+        subdir="image_models",
+        files=(
+            ModelFile("diffusion_models/flux-2-klein-4b.safetensors",
+                      f"{_FLUX2_KLEIN_BASE}/diffusion_models/flux-2-klein-4b.safetensors", 7392),
+            ModelFile("text_encoders/qwen_3_4b_fp8_mixed.safetensors",
+                      f"{_ZIMAGE_BASE}/text_encoders/qwen_3_4b_fp8_mixed.safetensors", 5371),
+            ModelFile("vae/flux2-vae.safetensors",
+                      f"{_FLUX2_KLEIN_BASE}/vae/flux2-vae.safetensors", 321),
+        ),
+    ),
     ModelPack(
         id="whisper_small_en",
         name="Whisper Speech Checker (small.en)",
@@ -163,12 +199,12 @@ def pack_status(pack_id, models_root=None):
         return dict(state="installed", source="managed", location=str(dest),
                     installed_bytes=installed_bytes, partial_bytes=0)
 
-    # Also detect existing read-only ComfyUI weights so users don't re-download 15 GB!
+    # Also detect existing read-only ComfyUI weights so users don't re-download multi-GB files!
     ext = _external_comfy_models()
     if ext:
         ext_present = 0
         for f in pack.files:
-            rel = f.rel_path if pack.subdir == "acestep" else f"{pack.subdir}/{f.rel_path}"
+            rel = f.rel_path if pack.subdir in {"acestep", "image_models"} else f"{pack.subdir}/{f.rel_path}"
             if (ext / rel).is_file():
                 ext_present += 1
         if ext_present == len(pack.files):
@@ -183,8 +219,10 @@ def pack_status(pack_id, models_root=None):
 
 
 def download_file_resumable(url, target, expected_sha256="", progress=None, cancelled=lambda: False,
-                            offset_done=0, grand_total=0, label=""):
-    """Stream one file over HTTP(S) with Range resume, cancellation, SHA-256 verification, and atomic rename."""
+                            offset_done=0, grand_total=0, label="", max_retries=6):
+    """Stream one file over HTTP(S) with automatic Range reconnect retries, cancellation, SHA-256 check, and atomic rename."""
+    import http.client
+
     target = Path(target).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_size > 0:
@@ -193,60 +231,91 @@ def download_file_resumable(url, target, expected_sha256="", progress=None, canc
         target.unlink(missing_ok=True)
 
     part = target.with_suffix(target.suffix + ".part")
-    existing = part.stat().st_size if part.is_file() else 0
-    headers = {"User-Agent": "AudiobookFromPDF/1.0"}
-    if existing > 0:
-        headers["Range"] = f"bytes={existing}-"
+    written = part.stat().st_size if part.is_file() else 0
 
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        resp = urllib.request.urlopen(req, timeout=45)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 416 and existing > 0:
-            # Partial file already equals or exceeds remote size; restart cleanly.
-            part.unlink(missing_ok=True)
-            existing = 0
-            resp = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AudiobookFromPDF/1.0"}), timeout=45)
-        else:
-            raise storage.StudioError(f"Download failed (HTTP {exc.code}) for {target.name}. Check internet connection.") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise storage.StudioError(f"Could not connect to download {target.name}. Check your internet connection.") from exc
+    for attempt in range(max_retries + 1):
+        if cancelled():
+            raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+        existing = part.stat().st_size if part.is_file() else 0
+        headers = {"User-Agent": "AudiobookFromPDF/1.0"}
+        if existing > 0:
+            headers["Range"] = f"bytes={existing}-"
 
-    with resp:
-        status_code = getattr(resp, "status", 200)
-        if existing > 0 and status_code != 206:
-            # Server ignored Range header; start from byte 0 cleanly.
-            existing = 0
-        content_len = int(resp.headers.get("Content-Length") or 0)
-        file_total = (existing + content_len) if content_len else 0
-        total_for_ui = max(grand_total, offset_done + file_total)
-        mode = "ab" if existing > 0 else "wb"
-        written = existing
-        t0 = time.monotonic()
-        last_report = 0.0
-        with part.open(mode) as dest:
-            while True:
-                if cancelled():
-                    raise storage.StudioError("Download paused. Click Download again anytime to resume.")
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                dest.write(chunk)
-                written += len(chunk)
-                now = time.monotonic()
-                if progress and (now - last_report >= 0.15):
-                    elapsed = max(0.05, now - t0)
-                    speed_mb = ((written - existing) / 2**20) / elapsed
-                    done_all = offset_done + written
-                    pct = f"{100 * done_all / total_for_ui:.0f}%" if total_for_ui else ""
-                    progress(
-                        done_all,
-                        total_for_ui,
-                        f"Downloading {label or target.name}  ·  {done_all / 2**20:.1f} MB "
-                        f"{('/ ' + f'{total_for_ui / 2**20:.0f} MB ') if total_for_ui else ''}"
-                        f"{pct}  ·  {speed_mb:.1f} MB/s",
-                    )
-                    last_report = now
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=60)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and existing > 0:
+                part.unlink(missing_ok=True)
+                existing = 0
+                resp = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AudiobookFromPDF/1.0"}), timeout=60)
+            elif exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                if progress:
+                    progress(offset_done + existing, max(grand_total, offset_done + existing),
+                             f"Server busy (HTTP {exc.code}); resuming {target.name} in {2 * (attempt + 1)}s…")
+                time.sleep(min(10, 2 * (attempt + 1)))
+                continue
+            else:
+                raise storage.StudioError(f"Download failed (HTTP {exc.code}) for {target.name}. Check internet connection.") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            if attempt < max_retries:
+                if progress:
+                    progress(offset_done + existing, max(grand_total, offset_done + existing),
+                             f"Connection interrupted; auto-resuming {target.name} (attempt {attempt + 2}/{max_retries + 1})…")
+                time.sleep(min(10, 2 * (attempt + 1)))
+                continue
+            raise storage.StudioError(f"Could not connect to download {target.name}. Check your internet connection.") from exc
+
+        try:
+            with resp:
+                status_code = getattr(resp, "status", 200)
+                if existing > 0 and status_code != 206:
+                    existing = 0
+                content_len = int(resp.headers.get("Content-Length") or 0)
+                file_total = (existing + content_len) if content_len else 0
+                total_for_ui = max(grand_total, offset_done + file_total)
+                mode = "ab" if existing > 0 else "wb"
+                written = existing
+                t0 = time.monotonic()
+                last_report = 0.0
+                with part.open(mode) as dest:
+                    while True:
+                        if cancelled():
+                            raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        dest.write(chunk)
+                        written += len(chunk)
+                        now = time.monotonic()
+                        if progress and (now - last_report >= 0.15):
+                            elapsed = max(0.05, now - t0)
+                            speed_mb = ((written - existing) / 2**20) / elapsed
+                            done_all = offset_done + written
+                            pct = f"{100 * done_all / total_for_ui:.0f}%" if total_for_ui else ""
+                            progress(
+                                done_all,
+                                total_for_ui,
+                                f"Downloading {label or target.name}  ·  {done_all / 2**20:.1f} MB "
+                                f"{('/ ' + f'{total_for_ui / 2**20:.0f} MB ') if total_for_ui else ''}"
+                                f"{pct}  ·  {speed_mb:.1f} MB/s",
+                            )
+                            last_report = now
+                if file_total and written < file_total:
+                    raise OSError(f"Incomplete stream ({written}/{file_total} bytes)")
+                break
+        except storage.StudioError:
+            raise
+        except (TimeoutError, OSError, urllib.error.URLError, http.client.HTTPException) as exc:
+            if attempt < max_retries:
+                if progress:
+                    progress(offset_done + written, max(grand_total, offset_done + written),
+                             f"Network hiccup at {written / 2**20:.0f} MB; auto-resuming {target.name}…")
+                time.sleep(min(10, 2 * (attempt + 1)))
+                continue
+            raise storage.StudioError(
+                f"Connection timed out while downloading {target.name}. Your progress is saved — click Resume to continue."
+            ) from exc
 
     if expected_sha256:
         if progress:
@@ -295,16 +364,27 @@ def download_pack(pack_id, models_root=None, progress=None, cancelled=lambda: Fa
 
 
 def remove_pack(pack_id, models_root=None):
-    """Remove only files owned inside the managed models directory (never external ComfyUI folders)."""
+    """Remove only files owned inside the managed models directory (preserving files shared with other installed packs)."""
     if pack_id not in PACKS:
         raise storage.StudioError("Unknown model pack.")
     pack = PACKS[pack_id]
     root = Path(models_root).resolve() if models_root else storage.MODELS_DIR
     dest = pack_dir(pack_id, root)
+    # Keep files still referenced by another installed pack (e.g., shared qwen_3_4b or ace_1.5_vae).
+    keep_files = set()
+    for other in CATALOG:
+        if other.id == pack_id:
+            continue
+        other_dest = pack_dir(other.id, root)
+        if any((other_dest / of.rel_path).is_file() for of in other.files):
+            for of in other.files:
+                keep_files.add((other_dest / of.rel_path).resolve())
     removed = 0
     for f in pack.files:
         for candidate in (dest / f.rel_path, (dest / f.rel_path).with_suffix(Path(f.rel_path).suffix + ".part")):
             candidate = candidate.resolve()
+            if candidate in keep_files:
+                continue
             if candidate.is_relative_to(root) and candidate.is_file():
                 candidate.unlink(missing_ok=True)
                 removed += 1

@@ -100,13 +100,14 @@ class _MoveThread(QThread):
 
 
 class SetupDialog(QDialog):
-    def __init__(self, studio):
+    def __init__(self, studio, select_pack=None):
         super().__init__(studio)
         self.studio = studio
         self.updated_runtime = False
         self.download_thread = None
         self.move_thread = None
         self.awake = AwakeGuard()
+        self._initial_pack = select_pack
 
         self.setWindowTitle("Models, Local AI & Storage")
         self.resize(840, 650)
@@ -130,6 +131,11 @@ class SetupDialog(QDialog):
         self.close_btn.setDefault(True)
         self.refresh_status()
         self.refresh_catalog()
+        if self._initial_pack:
+            for idx in range(self.pack_list.count()):
+                if self.pack_list.item(idx).data(Qt.UserRole) == self._initial_pack:
+                    self.pack_list.setCurrentRow(idx)
+                    break
 
     # ── Tab 1: Easy In-App Model Downloader ─────────────────────────────────────
     def _build_models_tab(self):
@@ -219,7 +225,7 @@ class SetupDialog(QDialog):
             ("windows", "Windows Voices"),
             ("qwen", "Qwen3-TTS GPU Narrators"),
             ("acestep", "ACE-Step 1.5 Local Music"),
-            ("qwen_image", "Qwen-Image 2.1 Video Art"),
+            ("qwen_image", "Local Video Image Models"),
             ("ambient", "Ambient Synth Music (CPU)"),
             ("whisper", "Whisper Local Audio Check"),
             ("ffmpeg", "FFmpeg Audio Mastering"),
@@ -479,11 +485,12 @@ class SetupDialog(QDialog):
             self._set_status("acestep", True, f"Ready ({ace['variant']} · {ace['unet'].name} + {lm})")
         else:
             self._set_status("acestep", False, "Not installed (download ACE-Step 1.5 in tab 1 or link ComfyUI)")
-        qi = video.discover_qwen_image()
-        if qi:
-            self._set_status("qwen_image", True, f"Ready ({qi['unet'].name} + {qi['clip'].name})")
+        imgs = video.discover_image_models()
+        if imgs:
+            names = ", ".join(m["label"].split(" (")[0].split("   ·")[0] for m in imgs.values())
+            self._set_status("qwen_image", True, f"Ready ({names})")
         else:
-            self._set_status("qwen_image", False, "Optional (Editorial Canvas CPU video art always works)")
+            self._set_status("qwen_image", False, "Optional (download Z-Image-Turbo / FLUX.2 Klein in tab 1, or use CPU Canvas)")
         self._set_status("ambient", True, "Always ready (offline 48 kHz stereo harmonic bed, 0 MB VRAM)")
         wh = check_audio.runtime()
         self._set_status("whisper", bool(wh), f"Ready ({wh[1].name})" if wh else "Not installed (download Whisper small.en in tab 1)")
@@ -531,6 +538,11 @@ class SetupDialog(QDialog):
         self.updated_runtime = True
         self.refresh_status()
         self.refresh_catalog()
+        if self._initial_pack:
+            for idx in range(self.pack_list.count()):
+                if self.pack_list.item(idx).data(Qt.UserRole) == self._initial_pack:
+                    self.pack_list.setCurrentRow(idx)
+                    break
 
     # ── Library & Models Migration ──────────────────────────────────────────────
     def move_data_library(self):
