@@ -417,32 +417,41 @@ def ensure_playlist(access_token, title, privacy="public", description=""):
     }
 
 
-def add_to_playlist(access_token, playlist_id, video_id):
-    """Append a video to a playlist (skipping if the video is already present)."""
+def add_to_playlist(access_token, playlist_id, video_id, retry_on_new=False):
+    """Append a video to a playlist (with propagation retry for brand-new playlists and duplicate guard)."""
     if not playlist_id or not video_id:
         return dict(ok=False, note="No playlist selected.", not_found=False)
-    try:
-        items = youtube_auth.api_json(
-            "GET", "playlistItems", access_token,
-            params={"part": "snippet", "playlistId": playlist_id, "videoId": video_id, "maxResults": 1},
-        )
-        if items.get("items"):
-            return dict(ok=True, note="Already in playlist.", not_found=False)
-        youtube_auth.api_json(
-            "POST", "playlistItems", access_token,
-            params={"part": "snippet"},
-            body={
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "resourceId": {"kind": "youtube#video", "videoId": video_id},
+    attempts = 4 if retry_on_new else 1
+    last_err = None
+    last_not_found = False
+    for attempt in range(attempts):
+        if attempt > 0:
+            time.sleep(2.5 * attempt)
+        try:
+            items = youtube_auth.api_json(
+                "GET", "playlistItems", access_token,
+                params={"part": "snippet", "playlistId": playlist_id, "videoId": video_id, "maxResults": 1},
+            )
+            if items.get("items"):
+                return dict(ok=True, note="Already in playlist.", not_found=False)
+            youtube_auth.api_json(
+                "POST", "playlistItems", access_token,
+                params={"part": "snippet"},
+                body={
+                    "snippet": {
+                        "playlistId": playlist_id,
+                        "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                    },
                 },
-            },
-        )
-        _record_quota(units=50)
-        return dict(ok=True, note="Added to playlist.", not_found=False)
-    except Exception as exc:
-        not_found = getattr(exc, "http_status", 0) == 404 or getattr(exc, "yt_reason", "") == "playlistNotFound"
-        return dict(ok=False, note=f"Playlist warning: {exc}", not_found=not_found)
+            )
+            _record_quota(units=50)
+            return dict(ok=True, note="Added to playlist.", not_found=False)
+        except Exception as exc:
+            last_err = exc
+            last_not_found = getattr(exc, "http_status", 0) == 404 or getattr(exc, "yt_reason", "") == "playlistNotFound"
+            if not (retry_on_new and last_not_found):
+                break
+    return dict(ok=False, note=f"Playlist warning: {last_err}", not_found=last_not_found)
 
 
 def upload_captions(access_token, video_id, srt_path, language="en", name="English (AudiobookFromPDF)"):
@@ -618,7 +627,7 @@ def publish_edition(
                     created_new = True
                     if pl and pl.get("id"):
                         save_series_playlist(root, pl["id"], pl["title"])
-                        pl_add = add_to_playlist(token, pl["id"], video_id)
+                        pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=True)
                         playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=True)
                 else:
                     playlist_info = dict(id=saved_series["id"], title=saved_series["title"], ok=pl_add["ok"], note=pl_add["note"], created=False)
@@ -629,7 +638,7 @@ def publish_edition(
                 if pl and pl.get("id"):
                     created_new = pl["id"] not in before_ids
                     save_series_playlist(root, pl["id"], pl["title"])
-                    pl_add = add_to_playlist(token, pl["id"], video_id)
+                    pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=created_new)
                     playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=created_new)
             if playlist_info and not playlist_info.get("ok"):
                 warnings.append(playlist_info.get("note", "Could not add video to series playlist."))

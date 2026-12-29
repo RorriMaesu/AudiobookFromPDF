@@ -25,6 +25,7 @@ from storage import StudioError, directory, read, safe, write
 SCOPES = (
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
 )
 
 AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
