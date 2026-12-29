@@ -43,6 +43,7 @@ _CHAPTER_HEADING_RE = re.compile(
 def _split_chapter_heading(chapter_title):
     """Parse 'Chapter 3 The Cellular Level of Organization' -> ('Chapter', '3', 'The Cellular Level of Organization')."""
     clean = " ".join(str(chapter_title or "").split()).strip()
+    clean = re.sub(r"^\d{1,4}\s*[-_.]\s*", "", clean).strip()
     m = _CHAPTER_HEADING_RE.match(clean)
     if not m:
         return "", "", clean

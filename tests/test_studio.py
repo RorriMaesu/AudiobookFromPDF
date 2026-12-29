@@ -2666,6 +2666,17 @@ class YouTubeVideoTests(unittest.TestCase):
         t_unnum = youtube_ai.build_seo_titles("Meditations", "Preface")
         self.assertEqual(t_unnum[0], "Meditations Audiobook | Preface")
 
+        # Track-prefixed legacy stems ('001 - Chapter 13 ...') strip the prefix cleanly
+        t13 = youtube_ai.build_seo_titles(
+            "Anatomy and Physiology 2e",
+            "001 - Chapter 13 Anatomy of the Nervous System",
+            publisher="OpenStax",
+        )
+        self.assertEqual(
+            t13[0],
+            "OpenStax Anatomy & Physiology Chapter 13 Audiobook | Anatomy of the Nervous System",
+        )
+
         # 3. Clickbait AI titles are rejected while genuine SEO AI variants are accepted
         self.assertFalse(youtube_ai._is_seo_compliant_title(
             "Master Cell Membranes & Organelles in 1hr41m",
