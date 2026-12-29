@@ -38,7 +38,9 @@ class SpeechOptions(QDialog):
         layout.addLayout(line)
         self.flags = {}
         for name, text in [
-            ("flow", "Join sentences across pages and pause after headings"),
+            ("flow", "Join sentences across pages, normalize callouts and pause after headings"),
+            ("table_summaries", "Summarize textbook tables naturally with AI (show table image on screen)"),
+            ("smooth_refs", "Smooth parenthetical '(see Figure X)' callouts in speech (still syncs diagram)"),
             ("units", "Read measurements, ranges and ion symbols aloud"),
             ("terms", "Expand supported abbreviations defined in this chapter"),
         ]:

@@ -403,6 +403,14 @@ class Studio(QMainWindow):
         self.terms_button = button("Pronunciations", self.pronunciations, "Quiet")
         self.terms_button.setToolTip("Select a term in the script or find recurring terms throughout the book.")
         layout.addLayout(line(self.where, None, self.terms_button, self.source, self.toggle))
+        self.table_preview = QLabel()
+        self.table_preview.setAlignment(Qt.AlignCenter)
+        self.table_preview.setMaximumHeight(165)
+        self.table_preview.setStyleSheet(
+            "QLabel {background:#ffffff; border:1px solid #d5dff2; border-radius:8px; padding:6px;}"
+        )
+        self.table_preview.hide()
+        layout.addWidget(self.table_preview)
         self.edit = QPlainTextEdit()
         self.edit.setAccessibleName("Spoken text for selected passage")
         self.edit.setAcceptDrops(False)
@@ -448,6 +456,18 @@ class Studio(QMainWindow):
         self.root = project(key)
         self.book = read_book(self.root)
         self.settings = self.root / f"settings-v{VERSION}.json"
+        if not self.settings.exists():
+            legacy_settings = self.root / "settings-v4.json"
+            if legacy_settings.exists():
+                migrated = read(legacy_settings, {})
+                if isinstance(migrated, dict):
+                    kinds = list(migrated.get("kinds") or [])
+                    if "lesson" in kinds and "table_summary" not in kinds:
+                        kinds.insert(kinds.index("lesson") + 1, "table_summary")
+                        migrated["kinds"] = kinds
+                    migrated.setdefault("table_summaries", True)
+                    migrated.setdefault("smooth_refs", True)
+                    write(self.settings, migrated)
         self.prefs = read(self.settings, defaults(self.book))
         self.glossary = medical.glossary(self.book)
         self.output = self.root / "exports"
@@ -522,12 +542,12 @@ class Studio(QMainWindow):
         self.presets["Recaps"].setEnabled(any(label in ("chapter review", "chapter summary", "summary")
                                                   for _, _, label in self.book["boundaries"]))
         if active == set(PRESETS["Drive"]):
-            tip = ("Lessons and recaps. Glossaries, activities and quizzes stay silent."
-                   if self.book["structured"] else "Keeps body text and recaps. Check the script for unmarked sections.")
+            tip = ("Lessons, AI table overviews, and recaps. Raw table cells, glossaries, activities and quizzes stay silent."
+                   if self.book["structured"] else "Keeps body text, AI table overviews, and recaps. Check the script for unmarked sections.")
         elif active == set(PRESETS["Recaps"]):
             tip = "Only the author’s chapter summaries."
-        elif active == set(KINDS):
-            tip = "All sections, including questions and key terms. Addresses stay silent."
+        elif active == set(PRESETS["Study"]):
+            tip = "All study sections & AI table overviews (raw table cells & web links stay silent)."
         else:
             tip = "Custom selection. Addresses stay silent in every mode."
         self.help.setText(tip)
@@ -951,14 +971,43 @@ class Studio(QMainWindow):
         if row:
             chosen = includes(row, self.prefs)
             text = wording(row, self.prefs)
-            self.where.setText(f"PAGE {row['page']}    /    {KINDS[row['kind']].upper()}")
+            kind_lbl = KINDS.get(row["kind"], row["kind"]).upper()
+            if row["kind"] == "table_summary":
+                tag_lbl = row.get("table_label") or "TABLE"
+                ai_tag = "  ·  AI" if row.get("ai_summary") else ""
+                self.where.setText(f"PAGE {row['page']}    /    {tag_lbl.upper()} OVERVIEW{ai_tag}")
+                self._show_table_preview(row)
+            else:
+                self.where.setText(f"PAGE {row['page']}    /    {kind_lbl}")
+                self.table_preview.hide()
             self.toggle.setText("Skip" if chosen else "Restore")
             self.toggle.setEnabled(bool(text))
             self.edit.setPlainText(text)
         else:
+            self.table_preview.hide()
             self.edit.clear()
             self.where.setText("NO MATCHING PASSAGES")
         self.edited()
+
+    def _show_table_preview(self, row):
+        """Render a crisp lightweight preview thumbnail of the cropped PDF table right inside Script inspector."""
+        try:
+            src_pdf = read(self.root / "source.json", {}).get("pdf", "")
+            box = row.get("box")
+            if not (src_pdf and Path(src_pdf).is_file() and box and len(box) == 4):
+                self.table_preview.hide()
+                return
+            import pymupdf as fitz
+            from PySide6.QtGui import QImage, QPixmap
+            with fitz.open(src_pdf) as doc:
+                pno = max(0, min(doc.page_count - 1, int(row["page"]) - 1))
+                pix = doc[pno].get_pixmap(clip=fitz.Rect(box), matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+                qimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+            pm = QPixmap.fromImage(qimg).scaled(520, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self.table_preview.setPixmap(pm)
+            self.table_preview.show()
+        except Exception:
+            self.table_preview.hide()
 
     def edited(self):
         row = self.current
@@ -1004,10 +1053,21 @@ class Studio(QMainWindow):
         self.message("Edit saved. Only changed recordings need to be made again.")
 
     def show_source(self):
+        row = self.current
         box = QMessageBox(self)
-        box.setWindowTitle(f"Original text   ·   Page {self.current['page']}")
+        if row and row.get("kind") == "table_summary":
+            ch = self.book["chapters"][self.list.currentRow()]
+            tab = next((t for t in (ch.get("tables") or []) if t.get("table_id") == row.get("table_id")), None)
+            if tab:
+                import tables as _tables
+                box.setWindowTitle(f"{tab['label']} — {tab['title']}   ·   Pages {', '.join(map(str, tab['pages']))}")
+                box.setTextFormat(Qt.PlainText)
+                box.setText(_tables.table_matrix_preview(tab, max_rows=30))
+                box.exec()
+                return
+        box.setWindowTitle(f"Original text   ·   Page {row['page']}")
         box.setTextFormat(Qt.PlainText)
-        box.setText(self.current["raw"])
+        box.setText(row["raw"])
         box.exec()
 
     def toggle_row(self):

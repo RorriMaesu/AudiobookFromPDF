@@ -14,7 +14,8 @@ import music
 from narration import compile_chapter
 from pacing import margins, pcm_stream, timeline
 from policy import selection, parts, speech
-from storage import StudioError, capacity, directory, safe, write
+from storage import StudioError, capacity, directory, read, safe, write
+import director
 import speaker
 
 
@@ -315,6 +316,53 @@ def compile_work(book, prefs, identity, only=None, legacy=False):
     return workload
 
 
+def _prepare_ai_table_summaries(root, book, prefs, only, progress, cancelled, session):
+    """Upgrade selected table_summary rows via cached local Qwen3-VL before compiling narration."""
+    if not book or prefs.get("table_summaries") is False:
+        return
+    if only is not None and not str(only).startswith("table:"):
+        return
+    chosen = set(prefs.get("chapters", []))
+    edits = prefs.get("edits", {})
+    targets = []
+    for i, ch in enumerate(book.get("chapters", [])):
+        if only is None and i not in chosen:
+            continue
+        if not ch.get("tables"):
+            continue
+        has_active = any(
+            r.get("kind") == "table_summary"
+            and (only is None or r["id"] == only)
+            and r["id"] not in edits
+            and prefs["first"] <= r["page"] <= prefs["last"]
+            and (only is not None or r["id"] in prefs.get("overrides", {}) or prefs.get("table_summaries", True))
+            for r in ch.get("rows", [])
+        )
+        if has_active:
+            targets.append(ch)
+    if not targets:
+        return
+    pdf_path = read(root / "source.json", {}).get("pdf", "")
+    # Unload warm GPU TTS session before running local VLM subprocess so VRAM never collides
+    llm = director.discover_director_llm()
+    if llm and session is not None and session.engine is not None and hasattr(session, "release"):
+        session.release()
+    for ch in targets:
+        if cancelled():
+            raise StudioError("Stopped.")
+        summaries = director.summarize_chapter_tables(
+            pdf_path, book["title"], ch["title"], ch,
+            root=root, use_llm=True, skip_ids=edits.keys(),
+            progress=progress, cancelled=cancelled,
+        )
+        if summaries:
+            for r in ch.get("rows", []):
+                if r.get("kind") == "table_summary" and r["id"] in summaries:
+                    r["text"] = summaries[r["id"]]
+                    r["words"] = len(r["text"].split())
+                    r["ai_summary"] = True
+
+
 def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: False,
            session=None, trial=None, mix_music=False):
     def checkpoint():
@@ -330,6 +378,7 @@ def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: Fals
                  for part in parts(speech(trial))]
         workload = [(0, "Pronunciation", queue)]
     else:
+        _prepare_ai_table_summaries(root, book, prefs, only, progress, cancelled, session)
         workload = compile_work(book, prefs, identity, only)
     size = sum(len(queue) for _, _, queue in workload)
     pace = prefs.get("pace", "Natural")

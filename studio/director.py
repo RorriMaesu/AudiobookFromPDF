@@ -528,8 +528,9 @@ def inspect_artworks_qa(art_entries, theme="dark", use_vlm=True, progress=lambda
 
 
 def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_qa, marks, rate,
-                       expected_duration, cfg, license_info=None, retried_art_count=0):
-    """Comprehensive automated post-export QA check covering Video, Audio, Loudness, Chapters, & Attribution."""
+                       expected_duration, cfg, license_info=None, retried_art_count=0,
+                       queue=None, chapter=None, preview=False):
+    """Comprehensive 13-point automated post-export QA check covering Video, Visual Coverage, Tables, Audio, Chapters, & Attribution."""
     import mixing
     from imageio_ffmpeg import get_ffmpeg_exe
 
@@ -590,13 +591,53 @@ def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_q
                  f"{th['width']}×{th['height']} crisp PNG (contrast std={th['std']})" if th["ok"] else th["reason"])
 
     if figures:
-        bad_figs = [fid for fid, f in figures.items() if not check_image_health(f["image"])["ok"]]
+        bad_figs = []
+        tiny_figs = []
+        fig_count = 0
+        tab_count = 0
+        for fid, f in figures.items():
+            if f.get("kind") == "table":
+                tab_count += 1
+            else:
+                fig_count += 1
+            h = check_image_health(f["image"])
+            if not h["ok"]:
+                bad_figs.append(fid)
+            elif h["width"] < 200 or h["height"] < 120:
+                tiny_figs.append(fid)
+        summary_lbl = f"{fig_count} figure(s)" + (f" + {tab_count} table card(s)" if tab_count else "")
         if bad_figs:
             record_check("Synced PDF Diagrams", "WARN", f"{len(figures) - len(bad_figs)}/{len(figures)} healthy ({len(bad_figs)} suspect: {', '.join(bad_figs[:4])}).")
+        elif tiny_figs:
+            record_check("Synced PDF Diagrams", "WARN", f"{summary_lbl} extracted ({len(tiny_figs)} small crops < 200×120: {', '.join(tiny_figs[:4])}).")
         else:
-            record_check("Synced PDF Diagrams", "PASS", f"All {len(figures)} extracted PDF figures verified healthy.")
+            record_check("Synced PDF Diagrams", "PASS", f"All {summary_lbl} verified crisp & healthy.")
     else:
-        record_check("Synced PDF Diagrams", "PASS", "No PDF figure captions referenced in this selection.")
+        record_check("Synced PDF Diagrams", "PASS", "No PDF figure or table visuals in this selection.")
+
+    # 3b. Textbook Visual Coverage Check (100% page-sync verification)
+    if figures and slides and cfg.get("sync_figures", True):
+        shown_ids = {s.get("visual_id") for s in slides if s.get("visual_id")}
+        # Also support legacy figure slides without visual_id
+        for s in slides:
+            if s.get("kind") in ("figure", "table", "photo") and s.get("figure"):
+                fid = s["figure"].get("key") or s["figure"].get("id")
+                if fid:
+                    shown_ids.add(fid)
+        expected_keys = set(figures.keys())
+        matched = expected_keys & shown_ids
+        if preview:
+            record_check("Textbook Visual Coverage", "PASS",
+                         f"Preview window displayed {len(matched)} synced textbook visual(s).")
+        else:
+            pct = 100.0 * len(matched) / max(1, len(expected_keys))
+            missed = sorted(expected_keys - matched)
+            if pct >= 95.0:
+                record_check("Textbook Visual Coverage", "PASS",
+                             f"{len(matched)}/{len(expected_keys)} textbook figures & tables displayed ({pct:.0f}% coverage).")
+            else:
+                record_check("Textbook Visual Coverage", "WARN",
+                             f"{len(matched)}/{len(expected_keys)} visuals shown ({pct:.0f}%; missed: {', '.join(missed[:5])}).")
 
     # 4. AI Artwork Visual QA Summary
     if art_qa:
@@ -610,11 +651,37 @@ def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_q
         else:
             record_check("Generated Artwork QA", "WARN", f"{passed_n}/{len(art_qa)} passed {mode_lbl} (avg {avg_score:.1f}/10{retry_note}).")
 
-    # 5. Slide Timeline & YouTube Chapter Rules QA (YouTube requires 0:00 first + >= 10s spacing)
+    # 5. Slide Timeline & Anti-Freeze Max Dwell Guard
     if slides:
         min_dwell = min(s["duration"] for s in slides)
         record_check("Slide Timeline", "PASS" if min_dwell >= 2.0 else "WARN",
                      f"{len(slides)} synced slides · minimum dwell {min_dwell:.1f}s.")
+        sec_dwells = [s["duration"] for s in slides if s.get("kind") == "section"]
+        vis_dwells = [s["duration"] for s in slides if s.get("kind") in ("figure", "table", "photo")]
+        max_sec = max(sec_dwells) if sec_dwells else 0.0
+        max_vis = max(vis_dwells) if vis_dwells else 0.0
+        if max_sec > 185.0:
+            record_check("Visual Pacing Guard", "WARN", f"Longest static prose slide lasted {max_sec:.0f}s (> 185s target).")
+        elif max_vis > 340.0:
+            record_check("Visual Pacing Guard", "WARN", f"Longest single visual slide lasted {max_vis:.0f}s (> 340s target).")
+        else:
+            record_check("Visual Pacing Guard", "PASS",
+                         f"Zero dead zones · max prose dwell {max_sec:.0f}s · max diagram/table dwell {max_vis:.0f}s.")
+
+    # 5b. Zero Raw Table Cell Leak Guard
+    if chapter is not None and queue is not None:
+        rows_by_id = {r["id"]: r for r in (chapter.get("rows") or [])}
+        spoken_ids = {rid for (_, _, _, ids, _) in queue for rid in (ids or ())}
+        leaked_table_rows = [rid for rid in spoken_ids if (rows_by_id.get(rid) or {}).get("kind") == "table"]
+        spoken_summaries = [rid for rid in spoken_ids if (rows_by_id.get(rid) or {}).get("kind") == "table_summary"]
+        if leaked_table_rows:
+            record_check("Table Narration Guard", "WARN",
+                         f"{len(leaked_table_rows)} raw table-cell row(s) were spoken verbatim instead of summarized.")
+        elif spoken_summaries:
+            record_check("Table Narration Guard", "PASS",
+                         f"Zero raw table leaks · {len(spoken_summaries)} natural AI table overview(s) narrated.")
+        else:
+            record_check("Table Narration Guard", "PASS", "Zero raw table cell recitals in spoken audio.")
     if marks:
         sec_starts = [s / rate for s, _ in marks]
         gaps = [sec_starts[i + 1] - sec_starts[i] for i in range(len(sec_starts) - 1)]
@@ -854,6 +921,173 @@ def rank_thumbnails_vlm(chapter_title, candidates, use_vlm=True, progress=lambda
     return dict(mode="vlm", label=llm["label"], scores=data["scores"])
 
 
+def _run_summarize_tables_worker(job_file):
+    """Isolated GPU subprocess: inspect cropped table PNGs + cell data and write warm spoken overviews."""
+    from PIL import Image
+    spec = json.loads(Path(job_file).read_text("utf8"))
+    items = spec["items"]
+    total = len(items)
+
+    def emit(done, msg):
+        print("DIRECTOR " + json.dumps(dict(done=done, total=total, status=msg)), flush=True)
+
+    emit(0, f"Loading local AI Table Narrator ({spec['label']})…")
+    model, processor = _load_vlm(spec["model_dir"])
+
+    summaries = []
+    for idx, item in enumerate(items, 1):
+        emit(idx - 1, f"AI narrating {item['label']} ({idx}/{total}): {item['title'][:38]}")
+        pil_img = None
+        img_path = Path(item.get("image") or "")
+        if img_path.is_file():
+            try:
+                pil_img = Image.open(img_path).convert("RGB")
+                pil_img.thumbnail((1024, 1024))
+            except Exception:
+                pil_img = None
+
+        sys_prompt = (
+            "You are a warm, articulate professor narrating a high-production educational audiobook and YouTube study video. "
+            "A reference table from the textbook is displayed on screen while you speak. "
+            "Write a natural, flowing 2 to 4 sentence spoken overview (45 to 95 words total) that:\n"
+            "- Opens smoothly referencing the table (e.g. 'Table 13.1 on screen maps out...' or 'In Table 13.3 on screen...').\n"
+            "- Explains the big organizing pattern, takeaway, and 2 or 3 high-yield examples or mnemonics instead of reading cells robotically.\n"
+            "- Makes complete sense to BOTH eyes-free audiobook listeners AND video viewers (never say 'see column 3 row 4').\n"
+            "- Uses clean spoken English ONLY: NO bullet points, NO markdown, NO asterisks, NO hashtags, NO parentheses clutter.\n"
+            "Respond ONLY with valid compact JSON: {\"spoken_summary\": \"...\"}"
+        )
+        user_prompt = (
+            f"Book: {spec.get('book_title', '')}\n"
+            f"Chapter: {spec.get('chapter_title', '')}\n"
+            f"Table: {item['label']} — {item['title']} ({item.get('row_count', 0)} rows)\n"
+            f"Surrounding lesson context:\n{item.get('context', '')[:650]}\n\n"
+            f"Structured table contents:\n{item.get('matrix', '')[:2000]}\n\n"
+            "Return ONLY valid JSON with key \"spoken_summary\"."
+        )
+        user_content = ([{"type": "image"}, {"type": "text", "text": user_prompt}]
+                        if pil_img is not None else [{"type": "text", "text": user_prompt}])
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {"role": "user", "content": user_content},
+        ]
+        raw = _generate_vlm(model, processor, messages, image=pil_img, max_new_tokens=240)
+        parsed = _extract_json_block(raw) or {}
+        spoken = " ".join(str(parsed.get("spoken_summary") or "").replace("*", "").replace("#", "").split()).strip()
+        # Strip accidental surrounding quotes
+        if len(spoken) >= 2 and spoken[0] in "\"“" and spoken[-1] in "\"”":
+            spoken = spoken[1:-1].strip()
+        summaries.append(dict(
+            row_id=item["row_id"],
+            table_id=item["table_id"],
+            fingerprint=item["fingerprint"],
+            spoken_summary=spoken,
+        ))
+        emit(idx, f"Narrated {item['label']} ({idx}/{total})")
+
+    Path(spec["output"]).write_text(json.dumps(dict(summaries=summaries), ensure_ascii=False, indent=2), encoding="utf8")
+    del model, processor
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return 0
+
+
+def summarize_chapter_tables(pdf_path, book_title, chapter_title, chapter, root=None,
+                             use_llm=True, skip_ids=(), progress=lambda d, t, m: None, cancelled=lambda: False):
+    """Upgrade chapter table_summary rows into natural multimodal Qwen3-VL spoken overviews (cached)."""
+    import tables as _tables
+
+    chapter_tables = list(chapter.get("tables") or [])
+    if not chapter_tables:
+        return {}
+    llm = discover_director_llm() if use_llm else None
+    cache_dir = directory(storage.DATA / "table_summaries")
+    skip_set = set(skip_ids or ())
+    results = {}
+    pending = []
+
+    # Build quick context lookup around each table's page
+    lesson_by_page = {}
+    for r in chapter.get("rows", []):
+        if r.get("kind") == "lesson" and r.get("text"):
+            lesson_by_page.setdefault(r["page"], []).append(r["text"])
+
+    for g in chapter_tables:
+        first_page = g["pages"][0]
+        row_id = f"table:{g['table_id']}:{first_page}"
+        if row_id in skip_set:
+            continue
+        fp = g.get("fingerprint") or hashlib.sha256(
+            json.dumps([g.get("table_id"), g.get("title"), g.get("rows", [])[:20]], ensure_ascii=False).encode("utf8")
+        ).hexdigest()[:16]
+        if not llm:
+            results[row_id] = _tables.deterministic_table_summary(g)
+            continue
+        cache_file = safe(cache_dir / f"tsum_{llm['fingerprint']}_{fp}.json")
+        if cache_file.is_file():
+            cached = read(cache_file, {})
+            if cached.get("spoken_summary"):
+                results[row_id] = cached["spoken_summary"]
+                continue
+        ctx_texts = []
+        for pno in (first_page - 1, first_page, first_page + 1):
+            ctx_texts.extend(lesson_by_page.get(pno, [])[:2])
+        pending.append((cache_file, g, row_id, fp, " ".join(ctx_texts)[:700]))
+
+    if pending and llm:
+        crop_dir = directory(storage.DATA / "temp" / f"table_crops_{os.getpid()}")
+        try:
+            cropped_by_id = {}
+            if pdf_path and Path(pdf_path).is_file():
+                all_pages = [p for _, g, _, _, _ in pending for p in g["pages"]]
+                if all_pages:
+                    for cg in _tables.extract_chapter_tables(pdf_path, min(all_pages), max(all_pages), crop_dir, dpi=180):
+                        cropped_by_id[cg["table_id"]] = cg.get("image", "")
+            items = []
+            for _, g, row_id, fp, ctx in pending:
+                items.append(dict(
+                    row_id=row_id,
+                    table_id=g["table_id"],
+                    label=g.get("label") or f"Table {g['table_id']}",
+                    title=g.get("title") or "",
+                    row_count=g.get("row_count", len(g.get("rows", []))),
+                    fingerprint=fp,
+                    matrix=_tables.table_matrix_preview(g),
+                    context=ctx,
+                    image=cropped_by_id.get(g["table_id"], ""),
+                ))
+            data = _invoke_director_subprocess(
+                "--summarize-tables",
+                dict(book_title=book_title, chapter_title=chapter_title, items=items),
+                llm, progress, cancelled,
+            )
+            by_id = {s["row_id"]: s.get("spoken_summary", "") for s in (data or {}).get("summaries", [])}
+            for cache_file, g, row_id, fp, _ in pending:
+                spoken = (by_id.get(row_id) or "").strip()
+                if len(spoken) >= 30:
+                    write(cache_file, dict(
+                        table_id=g["table_id"], title=g.get("title", ""),
+                        fingerprint=fp, spoken_summary=spoken,
+                    ))
+                    results[row_id] = spoken
+                else:
+                    results[row_id] = _tables.deterministic_table_summary(g)
+        finally:
+            import shutil
+            shutil.rmtree(crop_dir, ignore_errors=True)
+
+    # Persist into the book's private table_summaries.json so the Script editor shows AI overviews too
+    if root and results:
+        ts_path = safe(Path(root) / "table_summaries.json")
+        existing = read(ts_path, {}) if ts_path.exists() else {}
+        if not isinstance(existing, dict):
+            existing = {}
+        existing.update(results)
+        write(ts_path, existing)
+    return results
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--plan":
         sys.exit(_run_plan_worker(sys.argv[2]))
@@ -863,3 +1097,5 @@ if __name__ == "__main__":
         sys.exit(_run_youtube_meta_worker(sys.argv[2]))
     if len(sys.argv) == 3 and sys.argv[1] == "--pick-thumbnail":
         sys.exit(_run_pick_thumbnail_worker(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--summarize-tables":
+        sys.exit(_run_summarize_tables_worker(sys.argv[2]))

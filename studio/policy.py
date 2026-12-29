@@ -3,13 +3,25 @@ import re
 from storage import StudioError
 
 KINDS = {
-    "lesson": "Lessons", "recap": "Chapter recaps", "terms": "Key terms", "quiz": "Questions",
-    "activity": "Web activities", "caption": "Captions", "extra": "Front and back matter",
+    "lesson": "Lessons",
+    "table_summary": "Table overviews",
+    "recap": "Chapter recaps",
+    "terms": "Key terms",
+    "quiz": "Questions",
+    "activity": "Web activities",
+    "caption": "Captions",
+    "table": "Raw table cells",
+    "extra": "Front and back matter",
 }
 PRESETS = {
-    "Drive": ["lesson", "recap"],
-    "Study": list(KINDS),
+    "Drive": ["lesson", "table_summary", "recap"],
+    "Study": ["lesson", "table_summary", "recap", "terms", "quiz", "activity", "caption", "extra"],
     "Recaps": ["recap"],
+}
+COMPOUND_PREFIXES = {
+    "non", "anti", "self", "pre", "post", "semi", "co", "ex", "mid", "multi",
+    "high", "low", "long", "short", "cross", "well", "full", "half", "two",
+    "three", "four", "x", "t", "b", "c", "d", "l", "r",
 }
 
 # Mask destinations, never annotation labels. Keep sentence punctuation outside a URL.
@@ -31,14 +43,23 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9“\"‘])")
 SPOKEN_SENTENCE = re.compile(r'(?<=[.!?])\s+(?=\(?[A-Z0-9“"‘])')
 
 
+def _rejoin_line_hyphen(match):
+    left, right = match.group(1), match.group(2)
+    if left.lower() in COMPOUND_PREFIXES:
+        return f"{left}-{right}"
+    return f"{left}{right}"
+
+
 def normalize(text):
-    # Preserve ordinary line breaks as spaces, except inside a wrapped destination.
+    # Preserve ordinary line breaks as spaces, except inside a wrapped destination or hyphenated word.
     text = text.replace("\u00ad", "").replace("\u200b", "").replace("\r", "")
     text = re.sub(r"(?i)\b(ht|htt|http)\s*\n\s*(?=t?ps?:|s?:)", r"\1", text)
     text = re.sub(r"(?i)(\w)\.\s*\n\s*(?=(?:org|com|edu|gov|net)\b)", r"\1.", text)
     text = re.sub(r"(?i)((?:https?://|www\.)\S*?[/#?&=._%-])\s*\n\s*(?=\w)", r"\1", text)
     text = re.sub(r"(?i)(https?://\S+)\s*\n\s*(?=[a-z0-9_-]+[/?#=&])", r"\1", text)
     text = re.sub(r"(?i)\b(https?)\s*:\s*/\s*/\s*", r"\1://", text)
+    # Rejoin PDF end-of-line word breaks (e.g. "sub-\ndivided" -> "subdivided", "high-\nfrequency" -> "high-frequency")
+    text = re.sub(r"\b([A-Za-z]{2,})-\s*\n\s*([a-z]{2,})\b", _rejoin_line_hyphen, text)
     return " ".join(text.split()).strip()
 
 
@@ -124,12 +145,26 @@ def parts(text, limit=320, prefer_clauses=True):
 
 
 def defaults(book):
-    return dict(kinds=PRESETS["Drive"][:], first=1, last=book["pages"],
-                chapters=list(range(len(book["chapters"]))), overrides={}, edits={}, takes={})
+    return dict(
+        kinds=PRESETS["Drive"][:], first=1, last=book["pages"],
+        chapters=list(range(len(book["chapters"]))), overrides={}, edits={}, takes={},
+        table_summaries=True, smooth_refs=True,
+    )
 
 
 def includes(row, prefs):
-    return prefs["overrides"].get(row["id"], row["kind"] in prefs["kinds"])
+    if row["id"] in prefs.get("overrides", {}):
+        return bool(prefs["overrides"][row["id"]])
+    kind = row["kind"]
+    kinds = prefs.get("kinds", [])
+    if kind == "table_summary":
+        if prefs.get("table_summaries") is False:
+            return False
+        if "table_summary" in kinds:
+            return True
+        # Seamless migration for older saved prefs (before table_summary existed)
+        return ("table_summaries" not in prefs) and ("lesson" in kinds)
+    return kind in kinds
 
 
 def wording(row, prefs):

@@ -20,7 +20,27 @@ DEFINITIONS = {
     key: re.compile(r"(?i:\b" + phrase.replace(" ", r"[ -]") + r")\s*\(" + key + r"\)")
     for key, phrase in TERMS.items()
 }
-BODY = {"lesson", "recap"}
+BODY = {"lesson", "recap", "table_summary"}
+PAREN_REF_RE = re.compile(
+    r"\s*\(\s*(?:(?:also\s+)?see\s+|compare\s+(?:with\s+)?)?"
+    r"(?:fig(?:ures?|s)?\.?|tables?\.?)\s+\d+(?:\.\d+)+(?:\s*[a-z])?"
+    r"(?:\s*(?:,|and|&|to|–|-)\s*(?:(?:fig(?:ures?|s)?\.?|tables?\.?)\s+)?\d+(?:\.\d+)+(?:\s*[a-z])?)*\s*\)",
+    re.I,
+)
+GLOSSARY_LEAD_RE = re.compile(
+    r"^([A-Z][a-z]+(?:\s+[a-zA-Z]+){0,2}(?:\s*\([^)]{2,28}\))?)\s+"
+    r"(Describes|Refers|Indicates|Means|Contains|Produces|Divides|Separates|Covers|Connects|Forms|Represents|Consists)\b"
+)
+CALLOUT_MAP = {
+    "EVERYDAY CONNECTION": "Everyday Connection",
+    "HOMEOSTATIC IMBALANCES": "Homeostatic Imbalances",
+    "CAREER CONNECTION": "Career Connection",
+    "INTERACTIVE LINK": "Interactive Link",
+    "DISORDERS OF THE...": "Disorders of the",
+    "AGING AND THE...": "Aging and the",
+    "INTRODUCTION": "Introduction",
+}
+MAJOR_SECTION = re.compile(r"^\d+\.\d+\s+[A-Z]")
 UNITS = {
     "bpm": "beat per minute", "mV": "millivolt", "ms": "millisecond",
     "mL": "milliliter", "L": "liter", "cm": "centimeter", "mm": "millimeter",
@@ -43,6 +63,8 @@ SECTION = re.compile(r"^(?:chapter\s+\d+\b|\d+\.\d+\s+[A-Z]|chapter review$)", r
 def settings(prefs, structured):
     return dict(units=prefs.get("units", structured), terms=prefs.get("terms", structured),
                 flow=prefs.get("flow", True), pace=prefs.get("pace", "Natural"),
+                smooth_refs=prefs.get("smooth_refs", True),
+                table_summaries=prefs.get("table_summaries", True),
                 replacements=prefs.get("replacements", {}), folded_terms=prefs.get("folded_terms", []))
 
 
@@ -160,16 +182,34 @@ class Pronunciation:
 
     def prepare(self, row, prefs):
         value = speech(wording(row, prefs))
+        edited = row["id"] in prefs.get("edits", {})
         if self.options["flow"]:
+            is_bullet = value.startswith("•")
             value = value.removeprefix("•").strip()
+            # Normalize ALL-CAPS textbook callout box headers into warm spoken title case
+            if not edited and value.upper() in CALLOUT_MAP:
+                value = CALLOUT_MAP[value.upper()]
+            # Insert a natural colon pause on unpunctuated bold glossary items ("Anterior (or ventral) Describes...")
+            if is_bullet and not edited:
+                gm = GLOSSARY_LEAD_RE.match(value)
+                if gm:
+                    value = f"{gm.group(1)}: {gm.group(2).lower()}{value[gm.end():]}"
             # A heading and its paragraph can share one PDF text block.
             first, delim, body = row["raw"].partition("\n")
-            if (delim and row["id"] not in prefs["edits"] and len(first) < 82 and
+            if (delim and not edited and len(first) < 82 and
                     value.startswith(first + " ") and body[:1].isupper() and
                     re.fullmatch(r"[A-Z][A-Za-z ':&-]+", first) and
                     (first.isupper() or all(word[0].isupper() or word in {"of", "the", "in", "and", "to"}
                                            for word in first.split()))):
                 value = first + ". " + value[len(first):].lstrip()
+        # Smooth out parenthetical-only print pointers like "(see Figure 1.12)" in TTS speech
+        # while video.py still reads the original un-smoothed source row to sync that exact diagram!
+        if self.options.get("smooth_refs", True) and not edited and row.get("kind") == "lesson":
+            smoothed = PAREN_REF_RE.sub("", value)
+            if smoothed != value:
+                smoothed = re.sub(r"\s+([,.!?;:])", r"\1", " ".join(smoothed.split())).strip()
+                if any(ch.isalnum() for ch in smoothed):
+                    value = smoothed
         value = EQUATION.sub(self.formula, value)
         if self.options["units"]:
             value = MEASURE.sub(measure, value)
@@ -198,6 +238,8 @@ class Piece:
 
 
 def continuation(previous, row, before, after):
+    if previous["kind"] == "table_summary" or row["kind"] == "table_summary":
+        return False
     if previous["kind"] != row["kind"] or row["kind"] not in BODY:
         return False
     if row["page"] - previous["page"] not in (0, 1) or END.search(before):
@@ -207,11 +249,15 @@ def continuation(previous, row, before, after):
     if before.endswith((":", "...")) or SECTION.match(before):
         return False
     if previous["text"].startswith("•"):
-        # This PDF uses hanging indents for wrapped learning objectives.
+        # This PDF uses hanging indents for wrapped learning objectives & directional terms.
         a, b = previous.get("box"), row.get("box")
-        return bool(a and b and previous["page"] == row["page"]
-                    and 4 < b[0] - a[0] < 24 and -2 <= b[1] - a[3] <= 4
-                    and after[:1].islower() and len(before.split()) >= 4)
+        starts_lower = after.lstrip('“"‘(')[:1].islower()
+        if not (a and b and starts_lower and len(before.split()) >= 4):
+            return False
+        if previous["page"] == row["page"]:
+            return bool(4 < b[0] - a[0] < 24 and -2 <= b[1] - a[3] <= 4)
+        # Wrapped bullet continuing cleanly onto the top of the next page
+        return bool(row["page"] == previous["page"] + 1 and a[3] > 660 and b[1] < 110)
     if re.search(r"\((?:see\s*)?$", before, re.I) or re.match(r"^(?:Figure|Table) \d", after):
         return True
     if len(before.split()) < 4:
@@ -226,13 +272,23 @@ def continuation(previous, row, before, after):
                 and re.match(r"^[A-Z]{2,6} [a-z]", after))
 
 
-def split_group(group, prefer_clauses=True):
+def split_group(group, prefer_clauses=True, next_is_major_section=False, smooth_refs=False, edits=()):
     combined, spans = "", []
     for row, text in group:
         if combined:
             combined += " "
         spans.append((len(combined), len(combined) + len(text), row))
         combined += text
+    # Also smooth parenthetical print refs that spanned two PDF blocks (e.g. "(see" + "Figure 1.15)")
+    if (smooth_refs and len(group) > 1
+            and all(r.get("kind") == "lesson" and r["id"] not in edits for r, _ in group)):
+        smoothed = PAREN_REF_RE.sub("", combined)
+        if smoothed != combined:
+            smoothed = re.sub(r"\s+([,.!?;:])", r"\1", " ".join(smoothed.split())).strip()
+            if any(ch.isalnum() for ch in smoothed):
+                # Map spans cleanly to the smoothed string
+                combined = smoothed
+                spans = [(0, len(combined), r) for r, _ in group]
     cursor = 0
     for part in parts(combined, prefer_clauses=prefer_clauses):
         i = combined.index(part, cursor)
@@ -240,6 +296,13 @@ def split_group(group, prefer_clauses=True):
         members = [r for start, end, r in spans if start < cursor and end > i]
         if cursor < len(combined):
             after = "sentence" if END.search(part) else "phrase"
+        elif next_is_major_section:
+            # Give major numbered section transitions a calm musical breath so music blooms briefly!
+            after = "section"
+        elif members[0].get("kind") == "table_summary":
+            after = "table"
+        elif members[0]["raw"].strip().upper() in CALLOUT_MAP:
+            after = "callout"
         elif members[0]["text"].startswith("•"):
             after = "item"
         elif SECTION.match(part) or (len(part.split()) <= 8 and not END.search(part)):
@@ -249,11 +312,22 @@ def split_group(group, prefer_clauses=True):
         yield Piece(part, tuple(r["id"] for r in members), tuple(r["page"] for r in members), after)
 
 
+def _is_major_section_heading(row, text):
+    return bool(
+        row.get("kind") == "lesson"
+        and MAJOR_SECTION.match(text)
+        and len(text) <= 110
+        and not END.search(text)
+    )
+
+
 def compile_chapter(chapter, rows, prefs, structured, legacy=False):
     speaker = Pronunciation(chapter, prefs, structured)
     if legacy:
         speaker.personal = None
     prefer_clauses = speaker.options["flow"] and not legacy
+    smooth = bool(speaker.options.get("smooth_refs", True))
+    edits = prefs.get("edits", {})
     group = []
     for row in rows:
         try:
@@ -263,8 +337,10 @@ def compile_chapter(chapter, rows, prefs, structured, legacy=False):
         if group:
             previous, before = group[-1]
             if not speaker.options["flow"] or not continuation(previous, row, before, text):
-                yield from split_group(group, prefer_clauses)
+                next_major = speaker.options["flow"] and _is_major_section_heading(row, text)
+                yield from split_group(group, prefer_clauses, next_is_major_section=next_major,
+                                       smooth_refs=smooth, edits=edits)
                 group = []
         group.append((row, text))
     if group:
-        yield from split_group(group, prefer_clauses)
+        yield from split_group(group, prefer_clauses, smooth_refs=smooth, edits=edits)

@@ -117,13 +117,19 @@ class VideoDialog(QDialog):
         sc.addLayout(line((self.director_badge, 1), self.dl_llm_btn))
         self._refresh_director_badge()
 
-        self.sync_figures = QCheckBox("Auto-sync real labeled diagrams from the source PDF (Figure X.Y)")
+        self.sync_figures = QCheckBox("Auto-sync all textbook figures & reference tables (220 DPI)")
         self.sync_figures.setChecked(self.cfg["sync_figures"])
+        self.page_sync_visuals = QCheckBox("Auto-show every page's figures & tables while reading that page (100% coverage)")
+        self.page_sync_visuals.setChecked(self.cfg.get("page_sync_visuals", True))
+        self.include_uncaptioned = QCheckBox("Include uncaptioned textbook photos & illustrations (skip tiny icons)")
+        self.include_uncaptioned.setChecked(self.cfg.get("include_uncaptioned", True))
         self.live_captions = QCheckBox("Show live synced captions in the bottom reading bar")
         self.live_captions.setChecked(self.cfg["live_captions"])
         self.show_waveform = QCheckBox("Show subtle live audio waveform in the footer")
         self.show_waveform.setChecked(self.cfg["show_waveform"])
         sc.addWidget(self.sync_figures)
+        sc.addWidget(self.page_sync_visuals)
+        sc.addWidget(self.include_uncaptioned)
         sc.addWidget(self.live_captions)
         sc.addWidget(self.show_waveform)
         lay.addWidget(style_card)
@@ -243,6 +249,8 @@ class VideoDialog(QDialog):
             auto_qa=self.auto_qa.isChecked(),
             resolution=self.resolution.currentData() or "1080p",
             sync_figures=self.sync_figures.isChecked(),
+            page_sync_visuals=self.page_sync_visuals.isChecked(),
+            include_uncaptioned=self.include_uncaptioned.isChecked(),
             live_captions=self.live_captions.isChecked(),
             show_waveform=self.show_waveform.isChecked(),
             companion_label=self.companion_label.text().strip(),

@@ -317,7 +317,7 @@ def _palette(theme):
 
 def generate_and_rank_thumbnails(
     out_dir, stem, book_title, chapter_title, theme="dark",
-    artworks=None, figures=None, companion_label="", license_footer="",
+    artworks=None, figures=None, figures_count=None, companion_label="", license_footer="",
     thumbnail_hooks=None, use_vlm=True, progress=lambda d, t, m: None, cancelled=lambda: False,
 ):
     """Generate 4 distinct 1280x720 YouTube thumbnail candidates and pick the #1 winner via Vision AI."""
@@ -341,7 +341,7 @@ def generate_and_rank_thumbnails(
     hooks = [h for h in (thumbnail_hooks or []) if str(h).strip()]
     hook_c = hooks[0] if hooks else ""
     hook_d = hooks[1] if len(hooks) > 1 else (hooks[0] if hooks else "")
-    fig_count = len(figures or {})
+    fig_count = int(figures_count) if figures_count is not None else len(figures or {})
 
     candidates = [
         dict(

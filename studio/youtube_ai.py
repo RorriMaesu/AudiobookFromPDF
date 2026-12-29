@@ -263,6 +263,7 @@ def build_publish_package(
     dur_label = _fmt_dur_human(duration_sec) if duration_sec else "Full chapter"
 
     figures = dict(artifacts["figures"])
+    assets_manifest = artifacts.get("assets_manifest") or {}
     if not figures and cfg.get("sync_figures", True) and pdf_src and Path(pdf_src).is_file():
         # Match chapter page range from book metadata so Diagram Study Split shows a real textbook figure!
         chap_match = None
@@ -277,6 +278,11 @@ def build_publish_package(
                 figures = video.extract_chapter_figures(
                     pdf_src, min(pages), max(pages), exp_dir / "thumbnails" / "figs",
                 )
+    figures_count = max(
+        len(figures),
+        int(assets_manifest.get("figures_count") or 0),
+        int(assets_manifest.get("visuals_count") or 0),
+    )
 
     use_llm = bool(cfg.get("llm_director", True))
     progress(10, 100, "AI Copywriter drafting YouTube title, description, and tags…")
@@ -285,7 +291,7 @@ def build_publish_package(
             book_title=book_title,
             chapter_title=chapter_title,
             duration_label=dur_label,
-            figures_count=len(figures),
+            figures_count=figures_count,
             companion_label=cfg.get("companion_label", ""),
             companion_url=cfg.get("companion_url", ""),
             license_name=license_info.get("license_name", ""),
@@ -300,7 +306,7 @@ def build_publish_package(
     copywriter_label = (ai_res or {}).get("label") or "Rule-based YouTube copywriter"
 
     # Build 3 title options (AI + deterministic safe fallbacks)
-    fig_suffix = f" + {len(figures)} Synced Diagrams" if figures else ""
+    fig_suffix = f" + {figures_count} Synced Diagrams" if figures_count else ""
     fallback_titles = [
         _sanitize_title(f"{chapter_title} | Full Audiobook{fig_suffix}", chapter_title),
         _sanitize_title(f"{book_title}: {chapter_title} (Study Audiobook)", chapter_title),
@@ -374,6 +380,7 @@ def build_publish_package(
             theme=cfg.get("theme", "dark"),
             artworks=artifacts["artworks"],
             figures=figures,
+            figures_count=figures_count,
             companion_label=cfg.get("companion_label", ""),
             license_footer=license_info.get("short_footer", ""),
             thumbnail_hooks=thumbnail_hooks,

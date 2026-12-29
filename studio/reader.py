@@ -5,8 +5,9 @@ import re
 
 from policy import ADDRESS, DIRECTIVE, clean, normalize
 from storage import StudioError, digest, project, read, write
+import tables
 
-VERSION = 4
+VERSION = 5
 SECTIONS = {
     "key terms": "terms", "glossary": "terms", "vocabulary": "terms",
     "chapter review": "recap", "chapter summary": "recap", "summary": "recap",
@@ -45,7 +46,26 @@ def restore_prose(book):
 
 
 def read_book(root):
-    return restore_prose(read(root / f"book-v{VERSION}.json"))
+    p = root / f"book-v{VERSION}.json"
+    if not p.exists():
+        legacy = root / "book-v4.json"
+        if legacy.exists():
+            p = legacy
+    book = restore_prose(read(p))
+    # Overlay any cached AI table summaries without altering raw book-v5.json
+    ts_path = root / "table_summaries.json"
+    if ts_path.exists():
+        cached = read(ts_path, {})
+        if isinstance(cached, dict) and cached:
+            for ch in book.get("chapters", []):
+                for row in ch.get("rows", []):
+                    if row.get("kind") == "table_summary" and row["id"] in cached:
+                        val = str(cached[row["id"]] or "").strip()
+                        if val:
+                            row["text"] = val
+                            row["words"] = len(val.split())
+                            row["ai_summary"] = True
+    return book
 
 
 @dataclass
@@ -118,7 +138,7 @@ def outline(doc):
     return chapters, marks, structured
 
 
-def add_rows(chapter, lines, n, kind, metrics):
+def add_rows(chapter, lines, n, kind, metrics, page_tables=()):
     """Store original text and the enclosing PDF coordinates, even for muted material."""
     if not lines:
         return
@@ -155,8 +175,11 @@ def add_rows(chapter, lines, n, kind, metrics):
 
     for line in lines:
         tag = kind
-        if kind == "lesson" and (line.value.upper().startswith(("FIGURE ", "TABLE "))
-                                 or (marker == "caption" and group and group[-1].block == line.block)):
+        if kind == "lesson" and page_tables and tables.line_in_table(line.rect, page_tables):
+            tag = "table"
+            metrics["table_lines"] += 1
+        elif kind == "lesson" and (line.value.upper().startswith(("FIGURE ", "TABLE "))
+                                   or (marker == "caption" and group and group[-1].block == line.block)):
             tag = "caption"
         # Some exporters put just the last URL component in a separate text block.
         wrapped = (group and re.search(r"(?i)(?:https?://|www\.)\S*[/=#?&_-]$", group[-1].value)
@@ -168,6 +191,68 @@ def add_rows(chapter, lines, n, kind, metrics):
         marker = tag
         group.append(line)
     emit()
+
+
+def _attach_chapter_tables(chapter, raw_tables, metrics):
+    """Stitch multi-page chapter tables and insert one natural table_summary row per table."""
+    if not raw_tables:
+        chapter["tables"] = []
+        return
+    groups = tables.stitch_chapter_tables(raw_tables)
+    chapter["tables"] = [
+        dict(
+            table_id=g["table_id"],
+            numbered=g["numbered"],
+            label=g["label"],
+            title=g["title"],
+            pages=g["pages"],
+            col_count=g["col_count"],
+            headers=g["headers"],
+            row_count=len(g["rows"]),
+            rows=g["rows"][:40],
+            parts=g["parts"],
+            fingerprint=g["fingerprint"],
+        )
+        for g in groups
+    ]
+    metrics["tables"] += len(groups)
+    rows = chapter["rows"]
+    # Insert each summary right where the table first appears on its page
+    for g in reversed(groups):
+        summary_text = tables.deterministic_table_summary(g)
+        first_page = g["pages"][0]
+        first_ex = g["parts"][0]["exclude_box"]
+        summary_row = dict(
+            id=f"table:{g['table_id']}:{first_page}",
+            page=first_page,
+            kind="table_summary",
+            raw=summary_text,
+            text=summary_text,
+            box=g["parts"][0]["crop_box"],
+            words=len(summary_text.split()),
+            table_id=g["table_id"],
+            table_pages=g["pages"],
+            table_title=g["title"],
+            table_label=g["label"],
+            table_fingerprint=g["fingerprint"],
+        )
+        # Find the first raw table row matching this table's first page & bounding box
+        insert_at = None
+        for idx, r in enumerate(rows):
+            if r["page"] == first_page and r["kind"] == "table":
+                rb = r.get("box")
+                if rb and rb[1] >= first_ex[1] - 6 and rb[3] <= first_ex[3] + 6:
+                    insert_at = idx
+                    break
+        if insert_at is None:
+            for idx, r in enumerate(rows):
+                if r["page"] >= first_page:
+                    insert_at = idx
+                    break
+        if insert_at is None:
+            rows.append(summary_row)
+        else:
+            rows.insert(insert_at, summary_row)
 
 
 def panel(chapter, spans, metrics):
@@ -216,12 +301,14 @@ def inspect_document(doc, path, progress):
     chapters, missing, boundaries = [], [], []
     metrics = Counter()
     chapter = None
+    chapter_tables = defaultdict(list)
     kind = "extra" if structured else "lesson"
     pending = None
     for n, page in enumerate(doc, 1):
         if n == 1 or n % 10 == 0 or n == doc.page_count:
-            progress(n, doc.page_count, "Finding chapters and reading order")
+            progress(n, doc.page_count, "Finding chapters, tables, and reading order")
         width, height = page.cropbox.width, page.cropbox.height
+        page_tables = tables.detect_page_tables(page, n)
         lines = list(extract(page))
         if structured:
             lines = [l for l in lines if .051 * height <= l.y <= .945 * height]
@@ -265,11 +352,14 @@ def inspect_document(doc, path, progress):
         prev = float("-inf")
         for top, order, token in sorted(events) + [(float("inf"), 3, "")]:
             section = reading_order([l for l in lines if prev <= l.y < top], width)
+            seg_tables = [t for t in page_tables if prev <= t["grid_box"][1] < top]
+            if seg_tables and kind == "lesson":
+                chapter_tables[id(chapter)].extend(seg_tables)
             if section:
                 if pending is not None:
                     pending.append((n, section))
                 else:
-                    add_rows(chapter, section, n, kind, metrics)
+                    add_rows(chapter, section, n, kind, metrics, page_tables=seg_tables if kind == "lesson" else ())
             prev = top
             if order == 3:
                 continue
@@ -287,6 +377,8 @@ def inspect_document(doc, path, progress):
                 pending = []
     if pending:
         panel(chapter, pending, metrics)
+    for ch in chapters:
+        _attach_chapter_tables(ch, chapter_tables.get(id(ch), []), metrics)
     chapters = [c for c in chapters if c["rows"]]
     if not chapters:
         raise StudioError("No selectable text was found. This edition needs OCR before it can be narrated.")

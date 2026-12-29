@@ -5,8 +5,14 @@ import wave
 from storage import StudioError
 
 PAUSES = {
-    "Natural": {"phrase": 145, "sentence": 300, "paragraph": 440, "item": 315, "heading": 680},
-    "Roomy": {"phrase": 215, "sentence": 410, "paragraph": 630, "item": 460, "heading": 900},
+    "Natural": {
+        "phrase": 145, "sentence": 300, "paragraph": 440, "item": 315,
+        "heading": 680, "table": 620, "callout": 760, "section": 1250,
+    },
+    "Roomy": {
+        "phrase": 215, "sentence": 410, "paragraph": 630, "item": 460,
+        "heading": 900, "table": 820, "callout": 980, "section": 1550,
+    },
     "Original": {},
 }
 

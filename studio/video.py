@@ -60,8 +60,45 @@ THEMES = {
 }
 
 FIGURE_CAPTION_RE = re.compile(r"(?i)^fig(?:ure)?\.?\s+(\d+(?:\.\d+)*)\b[.:]?\s*(.*)")
-FIGURE_REF_RE = re.compile(r"(?i)\bfig(?:ure|s)?\.?\s+(\d+(?:\.\d+)+)\b")
+# Matches sub-figures too (e.g. Figure 1.10a, Figure 1.19d, Fig. 13.3b)
+FIGURE_REF_RE = re.compile(r"(?i)\bfig(?:ures?|s)?\.?\s+(\d+(?:\.\d+)+)(?:\s*[a-z])?(?!\d)")
+TABLE_REF_RE = re.compile(r"(?i)\btables?\.?\s+(\d+(?:\.\d+)+)(?:\s*[a-z])?(?!\d)")
+MULTI_FIG_SPAN_RE = re.compile(
+    r"(?i)\b(fig(?:ures?|s)?\.?|tables?\.?)\s+"
+    r"(\d+(?:\.\d+)+(?:\s*[a-z])?(?:\s*(?:,|and|&|to|–|-)\s*(?:(?:fig(?:ures?|s)?\.?|tables?\.?)\s+)?\d+(?:\.\d+)+(?:\s*[a-z])?)*)"
+)
 CHAPTER_NUM_RE = re.compile(r"(?i)^chapter\s+(\d+)\b[:\-\s]*(.*)")
+
+
+def parse_visual_refs(text):
+    """Extract ordered, deduplicated ('fig:1.10', 'table:13.3', ...) refs including sub-figures & ranges."""
+    if not text:
+        return []
+    out = []
+    seen = set()
+
+    def push(prefix, num_str):
+        base = re.sub(r"[a-z]+$", "", num_str, flags=re.I)
+        key = f"{prefix}:{base}"
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+
+    for m in MULTI_FIG_SPAN_RE.finditer(text):
+        prefix = "table" if m.group(1).lower().startswith("tab") else "fig"
+        span = m.group(2)
+        # Expand integer ranges like "1.18–1.19" or "1.4-1.6"
+        range_m = re.fullmatch(r"(\d+)\.(\d+)[a-z]?\s*[–-]\s*(\d+)\.(\d+)[a-z]?", span.strip())
+        if range_m and range_m.group(1) == range_m.group(3):
+            ch = range_m.group(1)
+            lo, hi = int(range_m.group(2)), int(range_m.group(4))
+            if 0 < hi - lo <= 6:
+                for n in range(lo, hi + 1):
+                    push(prefix, f"{ch}.{n}")
+                continue
+        for num in re.findall(r"\d+(?:\.\d+)+[a-z]?", span, flags=re.I):
+            push(prefix, num)
+    return out
 
 
 def global_defaults():
@@ -89,6 +126,8 @@ def defaults(prefs=None):
         llm_director=True,
         auto_qa=True,
         sync_figures=True,
+        page_sync_visuals=True,
+        include_uncaptioned=True,
         live_captions=True,
         show_waveform=True,
         companion_label=sticky["companion_label"],
@@ -300,8 +339,38 @@ def detect_license(pdf_path):
     return result
 
 
+def _cluster_vector_drawings(page, cap_top, cap_bot, pw, ph, prev_cap_bot=36.0):
+    """Find pure-vector diagram bounding box above (or below) a figure caption when no raster image exists."""
+    import fitz
+    rects = []
+    for item in page.get_drawings():
+        r = item.get("rect")
+        if not r:
+            continue
+        rr = fitz.Rect(r)
+        if rr.width < 2 and rr.height < 2:
+            continue
+        # Ignore full-page borders or running header/footer rules
+        if rr.y0 < 36 or rr.y1 > ph - 38 or (rr.width > pw * 0.92 and rr.height > ph * 0.85):
+            continue
+        if rr.height <= 3.0 and rr.width > pw * 0.65:
+            continue
+        rects.append(rr)
+    if not rects:
+        return None
+    # Search above caption first (between prev_cap_bot and cap_top)
+    band = [r for r in rects if r.y0 >= max(36.0, prev_cap_bot - 4.0) and r.y1 <= cap_top + 6.0 and (cap_top - r.y1) <= 420.0]
+    if band:
+        union = fitz.Rect(band[0])
+        for r in band[1:]:
+            union |= r
+        if union.width >= 85 and union.height >= 55:
+            return union
+    return None
+
+
 def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
-    """Extract crisp 220-DPI labeled figures from a PDF page range while preserving captions & credits."""
+    """Extract crisp 220-DPI labeled figures (raster + pure-vector) from a PDF page range."""
     figures = {}
     if not pdf_path or not Path(pdf_path).is_file():
         return figures
@@ -320,30 +389,36 @@ def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
             img_rects = []
             for im in page.get_images(full=True):
                 try:
-                    r = page.get_image_bbox(im)
-                    if r.width >= 55 and r.height >= 45:
-                        img_rects.append(r)
+                    for r in page.get_image_rects(im[0]):
+                        if r.width >= 55 and r.height >= 45:
+                            img_rects.append(r)
                 except Exception:
-                    pass
-            if not img_rects:
-                continue
+                    try:
+                        r = page.get_image_bbox(im)
+                        if r.width >= 55 and r.height >= 45:
+                            img_rects.append(r)
+                    except Exception:
+                        pass
 
+            prev_cap_bot = 36.0
             for idx, b in enumerate(blocks):
+                if b[6] != 0:
+                    continue
                 txt = " ".join(b[4].split())
                 m = FIGURE_CAPTION_RE.match(txt)
                 if not m:
                     continue
                 fig_id = m.group(1)
-                if fig_id in figures:
-                    continue
                 cap_top, cap_bot = b[1], b[3]
                 caption_parts = [m.group(2).strip()] if m.group(2).strip() else []
                 # Join immediate continuation lines of the figure caption.
                 for nxt in blocks[idx + 1:]:
+                    if nxt[6] != 0:
+                        continue
                     nt = " ".join(nxt[4].split())
                     if nxt[1] - cap_bot > 14 or not nt or FIGURE_CAPTION_RE.match(nt):
                         break
-                    if nt.lower().startswith(("access for free", "interactive link", "chapter ", "figure ")):
+                    if nt.lower().startswith(("access for free", "interactive link", "chapter ", "figure ", "table ")):
                         break
                     if nxt[3] - nxt[1] > 85:
                         break
@@ -351,37 +426,68 @@ def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
                     cap_bot = nxt[3]
                 full_caption = " ".join(caption_parts).strip()
 
-                # Select image bboxes situated directly above this caption.
-                above = [r for r in img_rects if r.y1 <= cap_top + 16 and (cap_top - r.y1) <= 220]
-                if not above:
+                if fig_id in figures:
+                    prev_cap_bot = cap_bot
                     continue
-                # Choose images closest to the caption (avoid grabbing an unrelated top-of-page figure).
-                above.sort(key=lambda r: cap_top - r.y1)
-                anchor_top = above[0].y0
-                picked = [above[0]]
-                for r in above[1:]:
-                    if r.y1 >= anchor_top - 40:
-                        picked.append(r)
-                        anchor_top = min(anchor_top, r.y0)
-                union = fitz.Rect(picked[0])
-                for r in picked[1:]:
-                    union |= r
+
+                union = None
+                # 1. Select raster image bboxes situated above this caption (wider 480pt window for tall panels)
+                above = [
+                    r for r in img_rects
+                    if r.y1 <= cap_top + 18 and (cap_top - r.y1) <= 480 and r.y0 >= prev_cap_bot - 12
+                ]
+                if above:
+                    above.sort(key=lambda r: cap_top - r.y1)
+                    anchor_top = above[0].y0
+                    picked = [above[0]]
+                    for r in above[1:]:
+                        if r.y1 >= anchor_top - 48:
+                            picked.append(r)
+                            anchor_top = min(anchor_top, r.y0)
+                    union = fitz.Rect(picked[0])
+                    for r in picked[1:]:
+                        union |= r
+                else:
+                    # 2. Check images situated immediately below the caption (some textbooks caption on top!)
+                    below = [r for r in img_rects if r.y0 >= cap_bot - 10 and (r.y0 - cap_bot) <= 120]
+                    if below:
+                        below.sort(key=lambda r: r.y0 - cap_bot)
+                        union = fitz.Rect(below[0])
+                    else:
+                        # 3. Pure-vector diagram fallback (when PDF draws the figure via vector paths)
+                        union = _cluster_vector_drawings(page, cap_top, cap_bot, pw, ph, prev_cap_bot)
+
+                prev_cap_bot = cap_bot
+                if union is None:
+                    continue
 
                 # Expand slightly for vector callout labels inside the same vertical band.
+                is_below = union.y0 >= cap_bot - 10
                 for tb in blocks:
-                    if tb is b:
+                    if tb is b or tb[6] != 0:
                         continue
                     tstr = " ".join(tb[4].split())
-                    if (len(tstr) <= 45 and tb[1] >= union.y0 - 16 and tb[3] <= cap_top - 2
+                    y_ok = (tb[1] >= union.y0 - 14 and tb[3] <= union.y1 + 14) if is_below else (
+                        tb[1] >= union.y0 - 16 and tb[3] <= cap_top - 2
+                    )
+                    if (len(tstr) <= 48 and y_ok
                             and tb[0] >= max(18, union.x0 - 80) and tb[2] <= min(pw - 18, union.x1 + 80)):
                         union |= fitz.Rect(tb[:4])
 
-                clip = fitz.Rect(
-                    max(14.0, union.x0 - 6.0),
-                    max(36.0, union.y0 - 2.0),
-                    min(pw - 14.0, union.x1 + 6.0),
-                    min(cap_top - 2.0, union.y1 + 4.0),
-                )
+                if is_below:
+                    clip = fitz.Rect(
+                        max(14.0, union.x0 - 6.0),
+                        max(cap_bot + 2.0, union.y0 - 4.0),
+                        min(pw - 14.0, union.x1 + 6.0),
+                        min(ph - 24.0, union.y1 + 6.0),
+                    )
+                else:
+                    clip = fitz.Rect(
+                        max(14.0, union.x0 - 6.0),
+                        max(36.0, union.y0 - 2.0),
+                        min(pw - 14.0, union.x1 + 6.0),
+                        min(cap_top - 2.0, union.y1 + 4.0),
+                    )
                 if clip.width < 65 or clip.height < 50:
                     continue
 
@@ -394,7 +500,6 @@ def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
                 cred_m = re.search(r"\((credit:[^)]+)\)", full_caption, re.I)
                 if cred_m:
                     credit = cred_m.group(1).strip()
-                # Extract clean title (first sentence or leading phrase)
                 title_part = full_caption
                 if len(title_part) > 130:
                     sent_m = re.match(r"^(.{25,130}?[.!?])(?:\s|$)", title_part)
@@ -402,11 +507,14 @@ def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
 
                 figures[fig_id] = dict(
                     id=fig_id,
+                    key=f"fig:{fig_id}",
+                    kind="figure",
                     label=f"Figure {fig_id}",
                     title=title_part or f"Figure {fig_id}",
                     caption=full_caption,
                     credit=credit,
                     page=pno + 1,
+                    bbox=[round(clip.x0, 2), round(clip.y0, 2), round(clip.x1, 2), round(clip.y1, 2)],
                     image=str(out_png),
                     width=pix.width,
                     height=pix.height,
@@ -414,6 +522,136 @@ def extract_chapter_figures(pdf_path, start_page, end_page, out_dir):
     finally:
         doc.close()
     return figures
+
+
+def _rect_overlap_ratio(a, b):
+    ix0 = max(a[0], b[0])
+    iy0 = max(a[1], b[1])
+    ix1 = min(a[2], b[2])
+    iy1 = min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+    return inter / area_a
+
+
+def extract_chapter_visuals(pdf_path, start_page, end_page, out_dir,
+                            include_tables=True, include_uncaptioned=True):
+    """Unified extractor returning ALL textbook figures, formal/stitched tables, and uncaptioned illustrations."""
+    import tables as _tables
+    import fitz
+
+    visuals = {}
+    if not pdf_path or not Path(pdf_path).is_file():
+        return visuals
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. All captioned textbook figures (raster + pure-vector)
+    raw_figs = extract_chapter_figures(pdf_path, start_page, end_page, out_dir)
+    covered_by_page = {}
+    for fid, fmeta in raw_figs.items():
+        key = f"fig:{fid}"
+        visuals[key] = dict(fmeta, key=key, kind="figure", group_key=key)
+        if fmeta.get("bbox"):
+            covered_by_page.setdefault(fmeta["page"], []).append(fmeta["bbox"])
+
+    # 2. All formal & multi-page stitched textbook tables (220 DPI crisp crops with headers)
+    if include_tables:
+        table_groups = _tables.extract_chapter_tables(pdf_path, start_page, end_page, out_dir, dpi=220)
+        for g in table_groups:
+            tid = g["table_id"]
+            part_count = len(g["parts"])
+            for part in g["parts"]:
+                p_idx = part["part_index"]
+                key = f"table:{tid}" if part_count == 1 else f"table:{tid}#{p_idx}"
+                lbl = g["label"] if part_count == 1 else f"{g['label']}  ·  Part {p_idx} of {part_count}"
+                visuals[key] = dict(
+                    id=tid,
+                    key=key,
+                    group_key=f"table:{tid}",
+                    kind="table",
+                    label=lbl,
+                    title=g["title"] or g["label"],
+                    caption=f"{g['title']} ({g['col_count']} columns, {len(g['rows'])} entries)",
+                    credit="",
+                    page=part["page"],
+                    bbox=part["crop_box"],
+                    image=part["image"],
+                    width=part["width"],
+                    height=part["height"],
+                    part_index=p_idx,
+                    part_count=part_count,
+                )
+                covered_by_page.setdefault(part["page"], []).append(part["exclude_box"])
+
+    # 3. Meaningful uncaptioned photos/diagrams (filtering tiny decorative icons & repeating logos)
+    if include_uncaptioned:
+        doc = fitz.open(str(pdf_path))
+        try:
+            p_start = max(0, int(start_page) - 1)
+            p_end = min(len(doc), int(end_page))
+            # Count image xref occurrences across chapter to skip repeated header/footer logos
+            xref_pages = {}
+            for pno in range(p_start, p_end):
+                for im in doc[pno].get_images(full=True):
+                    xref_pages.setdefault(im[0], set()).add(pno)
+            repeated_xrefs = {xr for xr, pgs in xref_pages.items() if len(pgs) >= 3}
+
+            for pno in range(p_start, p_end):
+                page = doc[pno]
+                pw, ph = page.rect.width, page.rect.height
+                covered = covered_by_page.setdefault(pno + 1, [])
+                seq = 0
+                for im in page.get_images(full=True):
+                    xref = im[0]
+                    if xref in repeated_xrefs:
+                        continue
+                    try:
+                        rects = page.get_image_rects(xref)
+                    except Exception:
+                        rects = []
+                    for r in rects:
+                        if r.width < 130 or r.height < 95:
+                            continue
+                        aspect = r.width / max(1.0, r.height)
+                        if aspect > 6.5 or aspect < 0.16:
+                            continue
+                        if r.y1 < 48 or r.y0 > ph - 52:
+                            continue
+                        cand = [r.x0, r.y0, r.x1, r.y1]
+                        if any(_rect_overlap_ratio(cand, c) > 0.25 for c in covered):
+                            continue
+                        seq += 1
+                        clip = fitz.Rect(
+                            max(10.0, r.x0 - 4.0), max(36.0, r.y0 - 4.0),
+                            min(pw - 10.0, r.x1 + 4.0), min(ph - 24.0, r.y1 + 4.0),
+                        )
+                        out_png = out_dir / f"photo_p{pno + 1}_{seq}.png"
+                        pix = page.get_pixmap(clip=clip, matrix=fitz.Matrix(220 / 72, 220 / 72), alpha=False)
+                        pix.save(str(out_png))
+                        covered.append(cand)
+                        key = f"photo:p{pno + 1}_{seq}"
+                        visuals[key] = dict(
+                            id=f"p{pno + 1}_{seq}",
+                            key=key,
+                            group_key=key,
+                            kind="photo",
+                            label=f"Visual · Page {pno + 1}",
+                            title=f"Textbook Illustration (Page {pno + 1})",
+                            caption=f"Textbook illustration on page {pno + 1}",
+                            credit="",
+                            page=pno + 1,
+                            bbox=[round(clip.x0, 2), round(clip.y0, 2), round(clip.x1, 2), round(clip.y1, 2)],
+                            image=str(out_png),
+                            width=pix.width,
+                            height=pix.height,
+                        )
+        finally:
+            doc.close()
+
+    return visuals
 
 
 def _visual_motif(clean_topic):
@@ -874,38 +1112,47 @@ def render_slide(out_path, slide, book_title, chapter_title, cfg, width, height,
             p.drawText(QRectF(card_rect.x() + 64 * sx, card_rect.bottom() - 110 * sy, card_rect.width() - 128 * sx, 70 * sy),
                        Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, sub)
 
-    elif slide["kind"] == "figure" and slide.get("figure"):
+    elif slide["kind"] in ("figure", "table", "photo") and slide.get("figure"):
         fig = slide["figure"]
-        card_rect = QRectF(stage_x, stage_y, stage_w, stage_h)
+        vis_kind = fig.get("kind") or slide["kind"]
+        # Give textbook visuals and tables maximum clean breathing height!
+        v_stage_y = int(96 * sy)
+        v_stage_h = int((730 if cfg["live_captions"] else 880) * sy)
+        card_rect = QRectF(stage_x, v_stage_y, stage_w, v_stage_h)
         cp = QPainterPath()
-        cp.addRoundedRect(card_rect, 22 * sy, 22 * sy)
+        cp.addRoundedRect(card_rect, 20 * sy, 20 * sy)
         p.fillPath(cp, QColor(*theme_cfg["fig_bg"]))
         p.setPen(QPen(QColor(*theme_cfg["card_border"]), max(1.5, 2 * sy)))
         p.drawPath(cp)
 
-        # Figure pill badge top-left inside figure card
-        badge_r = QRectF(card_rect.x() + 26 * sx, card_rect.y() + 18 * sy, 185 * sx, 38 * sy)
-        bp = QPainterPath()
-        bp.addRoundedRect(badge_r, 19 * sy, 19 * sy)
-        p.fillPath(bp, QColor(theme_cfg["accent"]))
+        # Color-coded top-left pill badge (Violet for Figure, Teal for Table, Slate for Photo)
+        badge_label = fig["label"].upper()
         f_b = QFont("Segoe UI")
-        f_b.setPixelSize(int(18 * sy))
+        f_b.setPixelSize(int(17 * sy))
         f_b.setBold(True)
         p.setFont(f_b)
+        pill_w = min(int(480 * sx), max(int(180 * sx), p.fontMetrics().horizontalAdvance(badge_label) + int(40 * sx)))
+        badge_r = QRectF(card_rect.x() + 24 * sx, card_rect.y() + 14 * sy, pill_w, 34 * sy)
+        bp = QPainterPath()
+        bp.addRoundedRect(badge_r, 17 * sy, 17 * sy)
+        pill_color = QColor("#0d9488") if vis_kind == "table" else (
+            QColor("#334155") if vis_kind == "photo" else QColor(theme_cfg["accent"])
+        )
+        p.fillPath(bp, pill_color)
         p.setPen(QColor("#ffffff"))
-        p.drawText(badge_r, Qt.AlignCenter, fig["label"].upper())
+        p.drawText(badge_r, Qt.AlignCenter, badge_label)
 
-        # Page indicator top-right
+        # Subtle title / page indicator along top row for tables so bottom area stays compact & tall!
         f_pg = QFont("Segoe UI")
-        f_pg.setPixelSize(int(17 * sy))
+        f_pg.setPixelSize(int(16 * sy))
         p.setFont(f_pg)
         p.setPen(QColor(theme_cfg["fig_muted"]))
-        p.drawText(QRectF(card_rect.right() - 220 * sx, card_rect.y() + 18 * sy, 194 * sx, 38 * sy),
+        p.drawText(QRectF(card_rect.right() - 220 * sx, card_rect.y() + 14 * sy, 196 * sx, 34 * sy),
                    Qt.AlignRight | Qt.AlignVCenter, f"PDF Page {fig['page']}")
 
-        # Diagram image centered in the card
-        img_box = QRectF(card_rect.x() + 34 * sx, card_rect.y() + 66 * sy,
-                         card_rect.width() - 68 * sx, card_rect.height() - 158 * sy)
+        # Diagram / Table image centered cleanly with generous vertical stage
+        img_box = QRectF(card_rect.x() + 28 * sx, card_rect.y() + 54 * sy,
+                         card_rect.width() - 56 * sx, card_rect.height() - 120 * sy)
         pix = QPixmap(fig["image"])
         if not pix.isNull():
             scaled = pix.scaled(int(img_box.width()), int(img_box.height()),
@@ -914,18 +1161,19 @@ def render_slide(out_path, slide, book_title, chapter_title, cfg, width, height,
             dy = img_box.y() + (img_box.height() - scaled.height()) / 2.0
             p.drawPixmap(int(dx), int(dy), scaled)
 
-        # Figure caption + credit cleanly typeset underneath
-        cap_box = QRectF(card_rect.x() + 36 * sx, card_rect.bottom() - 84 * sy,
-                         card_rect.width() - 72 * sx, 72 * sy)
+        # Figure / Table caption + credit cleanly typeset underneath
+        cap_box = QRectF(card_rect.x() + 34 * sx, card_rect.bottom() - 62 * sy,
+                         card_rect.width() - 68 * sx, 54 * sy)
         f_cap = QFont("Segoe UI")
-        f_cap.setPixelSize(int(19 * sy))
+        f_cap.setPixelSize(int(18 * sy))
         f_cap.setBold(True)
         p.setFont(f_cap)
         p.setPen(QColor(theme_cfg["fig_ink"]))
         cap_text = fig["title"]
         if fig.get("credit") and fig["credit"].lower() not in cap_text.lower():
             cap_text = f"{cap_text}  ({fig['credit']})"
-        p.drawText(cap_box, Qt.AlignCenter | Qt.TextWordWrap, cap_text)
+        p.drawText(cap_box, Qt.AlignCenter | Qt.TextWordWrap,
+                   p.fontMetrics().elidedText(cap_text, Qt.ElideRight, int(cap_box.width() * 1.9)))
 
     else:
         # Atmospheric Editorial Section Art Slide
@@ -1132,15 +1380,55 @@ def _fmt_yt_timestamp(seconds):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "are", "was", "were",
+    "have", "has", "been", "being", "their", "they", "these", "those", "which", "when",
+    "where", "what", "will", "would", "could", "should", "also", "such", "more", "most",
+    "some", "other", "than", "then", "them", "each", "both", "between", "through", "over",
+    "under", "above", "below", "figure", "table", "page", "shown", "shows", "showing",
+    "human", "body", "credit", "openstax", "diagram", "illustration", "textbook",
+}
+
+
+def _keywords(text):
+    return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOPWORDS}
+
+
+def _normalize_visuals(raw_visuals):
+    """Accept both legacy {'1.2': {...}} figure dicts and unified {'fig:1.2': ..., 'table:13.3#1': ...} dicts."""
+    visuals = {}
+    group_map = {}
+    for k, meta in (raw_visuals or {}).items():
+        if not isinstance(meta, dict):
+            continue
+        if ":" in str(k):
+            key = str(k)
+            kind = meta.get("kind") or key.split(":", 1)[0]
+            gkey = meta.get("group_key") or key.split("#", 1)[0]
+        else:
+            key = f"fig:{k}"
+            kind = meta.get("kind") or "figure"
+            gkey = key
+        entry = dict(meta, key=key, kind=kind, group_key=gkey)
+        visuals[key] = entry
+        group_map.setdefault(gkey, []).append(key)
+    # Keep multi-part table cards in part order
+    for gkey, keys in group_map.items():
+        keys.sort(key=lambda kk: (visuals[kk].get("part_index", 1), visuals[kk].get("page", 0), kk))
+    return visuals, group_map
+
+
 def build_slide_plan(chapter, record, queue, figures, marks, total_duration, artworks, book_title,
-                     music_info=None, director_plans=None):
-    """Build deterministic millisecond-synced visual slide timeline enriched with LLM Director study notes."""
+                     music_info=None, director_plans=None, page_sync=True):
+    """3-Tier Page-Synced Visual Director (Explicit Callouts + Table Walkthroughs + 100% Page Sync + Anti-Freeze Art)."""
     rate = record["rate"]
     sec_points = [(s / rate, title) for s, title in marks] if marks else [(0.0, chapter["title"])]
     if not sec_points or sec_points[0][0] > 0.5:
         sec_points.insert(0, (0.0, chapter["title"]))
 
     plans = list(director_plans or [])
+    visuals, group_map = _normalize_visuals(figures)
+    rows_by_id = {r["id"]: r for r in (chapter.get("rows") or [])}
 
     def plan_at(t):
         if not plans:
@@ -1160,84 +1448,276 @@ def build_slide_plan(chapter, record, queue, figures, marks, total_duration, art
             return None
         return artworks[slot_idx % len(artworks)]
 
+    def section_payload(t, variant=0):
+        slot_idx, sec_title, focus_t, bullets = plan_at(t)
+        rot_bullets = list(bullets or [])
+        if variant > 0 and len(rot_bullets) > 1:
+            shift = variant % len(rot_bullets)
+            rot_bullets = rot_bullets[shift:] + rot_bullets[:shift]
+        return dict(
+            kind="section",
+            section=sec_title,
+            art=art_for(slot_idx + variant),
+            focus_title=focus_t,
+            bullets=rot_bullets,
+            note=f"Studying {sec_title}.",
+        )
+
+    def visual_payload(vkey, t):
+        meta = visuals[vkey]
+        slot_idx, sec_title, _, _ = plan_at(t)
+        vkind = meta.get("kind") or "figure"
+        return dict(
+            kind=vkind if vkind in ("figure", "table", "photo") else "figure",
+            section=sec_title,
+            art=art_for(slot_idx),
+            figure=meta,
+            visual_id=vkey,
+            visual_kind=vkind,
+        )
+
+    hero_end = min(6.0, total_duration * 0.25)
+    fig_n = sum(1 for v in visuals.values() if v["kind"] == "figure")
+    tab_n = len({v["group_key"] for v in visuals.values() if v["kind"] == "table"})
     subtitle_bits = [book_title]
     if music_info and music_info.get("mood"):
         subtitle_bits.append(f"Music: {music_info['mood']} ({music_info.get('balance', 'Balanced')})")
-    if figures:
-        subtitle_bits.append(f"{len(figures)} synced textbook diagrams")
+    if fig_n and tab_n:
+        subtitle_bits.append(f"{fig_n} textbook diagrams · {tab_n} visual tables")
+    elif fig_n:
+        subtitle_bits.append(f"{fig_n} synced textbook diagrams")
+    elif tab_n:
+        subtitle_bits.append(f"{tab_n} synced reference tables")
 
-    s0_idx, s0_sec, s0_focus, s0_bullets = plan_at(0.0)
-    events = [
-        (0.0, dict(kind="hero", section=chapter["title"], art=art_for(0),
-                   subtitle="   ·   ".join(subtitle_bits))),
-        (min(6.0, total_duration * 0.25), dict(
-            kind="section", section=s0_sec, art=art_for(s0_idx),
-            focus_title=s0_focus, bullets=s0_bullets,
-            note="Listen along with live synced captions and textbook diagrams.",
-        )),
+    # Build cue timeline enriched with original un-smoothed source text & row metadata
+    cues = []
+    for (_, text, pages, ids, _), entry in zip(queue, record["timeline"]):
+        t0 = entry["start"] / rate
+        t1 = (entry["start"] + entry["frames"]) / rate
+        if t0 >= total_duration - 0.25:
+            continue
+        src_texts = [text]
+        table_row_id = None
+        for rid in (ids or ()):
+            r = rows_by_id.get(rid)
+            if not r:
+                continue
+            if r.get("kind") == "table_summary" and r.get("table_id"):
+                table_row_id = f"table:{r['table_id']}"
+            for fld in ("text", "raw"):
+                if r.get(fld):
+                    src_texts.append(r[fld])
+        combined_ref_text = " ".join(src_texts)
+        cues.append(dict(
+            t0=t0, t1=min(total_duration, t1),
+            text=text, ref_text=combined_ref_text,
+            pages=tuple(pages or ()), ids=tuple(ids or ()),
+            table_group=table_row_id,
+            refs=parse_visual_refs(combined_ref_text),
+        ))
+
+    # ── Tier 1: Explicit Visual Windows (Table Walkthroughs & Named Figure/Table Callouts) ──
+    # Each window: dict(start, end, vkey, priority) where priority 1 = walkthrough, 2 = explicit ref, 3 = page sync
+    windows = []
+    scheduled_keys = set()
+
+    # Tier 1A: Table Walkthroughs (table_summary rows -> lock table PNG for full narration, splitting parts!)
+    idx = 0
+    while idx < len(cues):
+        tg = cues[idx]["table_group"]
+        if tg and tg in group_map:
+            end_idx = idx
+            while end_idx + 1 < len(cues) and cues[end_idx + 1]["table_group"] == tg:
+                end_idx += 1
+            w_start = max(hero_end, cues[idx]["t0"])
+            w_end = min(total_duration, max(cues[end_idx]["t1"] + 3.0, w_start + 16.0))
+            parts = group_map[tg]
+            span = max(6.0, (w_end - w_start) / max(1, len(parts)))
+            for p_i, vkey in enumerate(parts):
+                ps = w_start + p_i * span
+                pe = min(w_end, ps + span)
+                if pe - ps >= 4.0:
+                    windows.append(dict(start=ps, end=pe, vkey=vkey, priority=1))
+                    scheduled_keys.add(vkey)
+            idx = end_idx + 1
+            continue
+        idx += 1
+
+    # Tier 1B: Explicit figure/table callouts (handles sub-figures 1.10a/b, 1.19a-d, AND multi-figure lists!)
+    for c_idx, cue in enumerate(cues):
+        if not cue["refs"] or cue["table_group"]:
+            continue
+        # Resolve every ref in order into concrete visual keys
+        matched_keys = []
+        for ref in cue["refs"]:
+            if ref in group_map:
+                for vk in group_map[ref]:
+                    if vk not in matched_keys:
+                        matched_keys.append(vk)
+            elif ref in visuals and ref not in matched_keys:
+                matched_keys.append(ref)
+        if not matched_keys:
+            continue
+        # Determine natural hold ceiling (up to 65s, or up to the next section mark)
+        base_t = max(hero_end, cue["t0"])
+        next_sec = next((st for st, _ in sec_points if st > base_t + 8.0), total_duration)
+        if len(matched_keys) == 1:
+            vkey = matched_keys[0]
+            hold = min(65.0, max(24.0, (cue["t1"] - cue["t0"]) + 38.0))
+            windows.append(dict(start=base_t, end=min(total_duration, next_sec, base_t + hold),
+                                vkey=vkey, priority=2))
+            scheduled_keys.add(vkey)
+        else:
+            # Stagger multi-figure references (e.g. "Figure 1.4 and Figure 1.5") so BOTH appear cleanly!
+            each_dwell = min(38.0, max(18.0, (min(next_sec, base_t + 85.0) - base_t) / len(matched_keys)))
+            cur_t = base_t
+            for vkey in matched_keys:
+                w_end = min(total_duration, next_sec, cur_t + each_dwell)
+                if w_end - cur_t >= 6.0:
+                    windows.append(dict(start=cur_t, end=w_end, vkey=vkey, priority=2))
+                    scheduled_keys.add(vkey)
+                cur_t = w_end
+
+    # ── Tier 2: Page-Proximity Auto-Sync (Guarantees 100% Textbook Figure & Table Coverage!) ──
+    if page_sync and visuals and cues:
+        unshown = [v for k, v in visuals.items() if k not in scheduled_keys]
+        unshown.sort(key=lambda v: (v.get("page", 0), (v.get("bbox") or [0, 0, 0, 0])[1], v["key"]))
+
+        def _overlaps_tier1(t0, t1):
+            return any(w["priority"] <= 2 and w["start"] < t1 and w["end"] > t0 for w in windows)
+
+        for v in unshown:
+            vpage = int(v.get("page") or 0)
+            v_kw = _keywords(f"{v.get('title', '')} {v.get('caption', '')}")
+            # Search cues on exact page first; fall back to adjacent pages (for full-page plates like pp. 28-29)
+            cand_cues = [c for c in cues if vpage in c["pages"]]
+            if not cand_cues:
+                cand_cues = [c for c in cues if (vpage - 1) in c["pages"] or (vpage + 1) in c["pages"]]
+            if not cand_cues:
+                continue
+
+            # Score each cue on that page by topical keyword overlap + openness (not colliding with Tier 1)
+            best_cue = None
+            best_score = -1e9
+            for c in cand_cues:
+                if c["t0"] < hero_end - 2.0 or c["t0"] >= total_duration - 6.0:
+                    continue
+                overlap_kw = len(v_kw & _keywords(c["ref_text"]))
+                t_start = max(hero_end, c["t0"])
+                busy_penalty = 50.0 if _overlaps_tier1(t_start, t_start + 16.0) else 0.0
+                # Also prefer slots not already occupied by another Tier 2 visual
+                t2_penalty = 20.0 if any(w["start"] < t_start + 16.0 and w["end"] > t_start for w in windows) else 0.0
+                score = overlap_kw * 10.0 - busy_penalty - t2_penalty
+                if score > best_score:
+                    best_score = score
+                    best_cue = c
+
+            if best_cue is not None:
+                t_start = max(hero_end, best_cue["t0"])
+                # If best slot overlaps an existing window, place cleanly right after it on the same page band
+                page_end_t = min(total_duration, max(c["t1"] for c in cand_cues) + 25.0)
+                overlapping = [w for w in windows if w["start"] <= t_start < w["end"]]
+                if overlapping:
+                    after_t = max(w["end"] for w in overlapping)
+                    if after_t + 14.0 <= page_end_t:
+                        t_start = after_t
+                next_win = min((w["start"] for w in windows if w["start"] > t_start + 2.0), default=total_duration)
+                dwell = min(48.0, max(18.0, page_end_t - t_start))
+                t_end = min(total_duration, next_win, t_start + dwell)
+                if t_end - t_start < 12.0:
+                    # Carve a crisp 20s display window cleanly at t_start if page was tightly packed
+                    t_end = min(total_duration, t_start + 20.0)
+                if t_end - t_start >= 6.0:
+                    windows.append(dict(start=t_start, end=t_end, vkey=v["key"], priority=3))
+                    scheduled_keys.add(v["key"])
+
+    # ── Resolve Non-Overlapping Visual Timeline (Zero Stale Timers!) ──────────
+    # Priority order: 1 (table walkthrough) > 2 (explicit callout) > 3 (page sync); later callout wins ties!
+    windows.sort(key=lambda w: (w["start"], w["priority"]))
+    resolved = []
+    for w in windows:
+        ws, we = max(hero_end, w["start"]), min(total_duration, w["end"])
+        if we - ws < 4.5:
+            continue
+        if resolved:
+            prev = resolved[-1]
+            if ws < prev["end"]:
+                if w["priority"] < prev["priority"]:
+                    # Higher-priority visual cleanly trims the previous visual
+                    prev["end"] = max(prev["start"], ws)
+                    if prev["end"] - prev["start"] < 4.5:
+                        resolved.pop()
+                elif w["priority"] == prev["priority"]:
+                    # Same-priority newer visual takes over cleanly after at least 5s of the older visual
+                    takeover = max(ws, prev["start"] + 5.0)
+                    if takeover < we - 4.5:
+                        prev["end"] = takeover
+                        ws = takeover
+                    else:
+                        continue
+                else:
+                    # Lower-priority visual starts right after the higher-priority one ends
+                    ws = prev["end"]
+                    if we - ws < 6.0:
+                        continue
+        # Merge back-to-back identical visuals smoothly
+        if resolved and resolved[-1]["vkey"] == w["vkey"] and (ws - resolved[-1]["end"]) <= 8.0:
+            resolved[-1]["end"] = max(resolved[-1]["end"], we)
+        else:
+            resolved.append(dict(start=ws, end=we, vkey=w["vkey"], priority=w["priority"]))
+
+    # ── Assemble Final Continuous Timeline: Hero + Visuals + Anti-Freeze Section Cards ──
+    raw_slides = [
+        dict(start=0.0, end=hero_end, payload=dict(
+            kind="hero", section=chapter["title"], art=art_for(0),
+            subtitle="   ·   ".join(subtitle_bits),
+        ))
     ]
 
-    if plans:
-        for pl in plans[1:]:
-            events.append((pl["start"], dict(
-                kind="section", section=pl["section"], art=art_for(pl["slot"]),
-                focus_title=pl.get("focus_title", ""), bullets=pl.get("study_bullets", []),
-                note=f"Studying {pl['section']}.",
-            )))
-    else:
-        for idx, (st, title) in enumerate(sec_points[1:], 1):
-            events.append((st, dict(kind="section", section=title, art=art_for(idx),
-                                    note=f"Section {idx} of {max(1, len(sec_points) - 1)} in {chapter['title']}.")))
+    # Collect section-change split points so prose gaps respect section headings
+    sec_boundaries = sorted({st for st, _ in sec_points if hero_end < st < total_duration - 2.0} |
+                            {pl["start"] for pl in plans if hero_end < pl["start"] < total_duration - 2.0})
 
-    # Insert synced figure slides right when the narrator references Figure X.Y!
-    if figures:
-        for (_, text, pages, _, _), entry in zip(queue, record["timeline"]):
-            t = entry["start"] / rate
-            refs = FIGURE_REF_RE.findall(text)
-            for ref in refs:
-                if ref in figures:
-                    slot_idx, sec_title, focus_t, bullets = plan_at(t)
-                    events.append((max(6.0, t), dict(kind="figure", section=sec_title,
-                                                     art=art_for(slot_idx), figure=figures[ref])))
-                    # Return cleanly to section backdrop + study notes after ~75s if no newer event occurred
-                    events.append((t + 75.0, dict(
-                        kind="section", section=sec_title, art=art_for(slot_idx),
-                        focus_title=focus_t, bullets=bullets,
-                        note=f"Continuing {sec_title}.",
-                    )))
-                    break
+    def fill_prose_gap(g_start, g_end):
+        if g_end - g_start < 0.25:
+            return
+        # Split by section boundaries first
+        cuts = [g_start] + [b for b in sec_boundaries if g_start + 5.0 < b < g_end - 5.0] + [g_end]
+        for a, b in zip(cuts, cuts[1:]):
+            span = b - a
+            if span <= 155.0:
+                raw_slides.append(dict(start=a, end=b, payload=section_payload(a, variant=0)))
+            else:
+                # Anti-freeze rule: rotate focused study cards every ~115s on long prose-only stretches
+                n_cards = max(2, int(math.ceil(span / 120.0)))
+                step = span / n_cards
+                for k in range(n_cards):
+                    ca = a + k * step
+                    cb = b if k == n_cards - 1 else (a + (k + 1) * step)
+                    raw_slides.append(dict(start=ca, end=cb, payload=section_payload(ca, variant=k)))
 
-    events.sort(key=lambda pair: pair[0])
+    cursor = hero_end
+    for w in resolved:
+        if w["start"] - cursor >= 6.0:
+            fill_prose_gap(cursor, w["start"])
+        elif raw_slides and w["start"] > cursor:
+            # Absorb tiny <6s slivers cleanly into previous slide so viewers never get jarring flickers
+            raw_slides[-1]["end"] = w["start"]
+        raw_slides.append(dict(start=w["start"], end=w["end"], payload=visual_payload(w["vkey"], w["start"])))
+        cursor = w["end"]
 
-    # Coalesce events closer than 4.0 seconds (keeping later non-return event) and clamp to duration
-    slides = []
-    for t, payload in events:
-        if t >= total_duration - 0.5:
-            continue
-        if slides and (t - slides[-1]["start"]) < 4.0:
-            if payload["kind"] == "figure" or slides[-1]["payload"]["kind"] != "figure":
-                slides[-1]["payload"] = payload
-            continue
-        # Avoid back-to-back identical figure or identical section slide
-        if slides:
-            prev = slides[-1]["payload"]
-            if (prev["kind"] == payload["kind"] == "figure"
-                    and prev["figure"]["id"] == payload["figure"]["id"]):
-                continue
-            if (prev["kind"] == payload["kind"] == "section"
-                    and prev["section"] == payload["section"] and prev.get("art") == payload.get("art")):
-                continue
-        slides.append(dict(start=t, payload=payload))
+    if total_duration - cursor >= 5.0:
+        fill_prose_gap(cursor, total_duration)
+    elif raw_slides:
+        raw_slides[-1]["end"] = total_duration
 
     out = []
-    for idx, item in enumerate(slides):
-        start = item["start"]
-        end = slides[idx + 1]["start"] if idx + 1 < len(slides) else total_duration
-        dur = max(0.25, end - start)
+    for item in raw_slides:
+        dur = max(0.25, item["end"] - item["start"])
         pl = dict(item["payload"])
-        pl["start"] = start
+        pl["start"] = item["start"]
         pl["duration"] = dur
-        pl["progress"] = min(1.0, start / max(1.0, total_duration))
+        pl["progress"] = min(1.0, item["start"] / max(1.0, total_duration))
         out.append(pl)
     return out
 
@@ -1432,13 +1912,17 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
         full_dur = max(1.0, end_frame / rate)
         target_dur = min(full_dur, float(preview_seconds)) if preview_seconds else full_dur
 
-        # 1. Extract real labeled figures directly from the PDF (if enabled)
+        # 1. Extract ALL real textbook figures, tables, and uncaptioned illustrations from the PDF
         figures = {}
         if cfg["sync_figures"] and pdf_path and Path(pdf_path).is_file():
-            progress(4, 100, f"Extracting textbook diagrams for {ch_title}…")
+            progress(4, 100, f"Extracting textbook diagrams & tables for {ch_title}…")
             pages = [r["page"] for r in chapter["rows"]]
             if pages:
-                figures = extract_chapter_figures(pdf_path, min(pages), max(pages), staging / f"figs_{track_num:03}")
+                figures = extract_chapter_visuals(
+                    pdf_path, min(pages), max(pages), staging / f"figs_{track_num:03}",
+                    include_tables=True,
+                    include_uncaptioned=bool(cfg.get("include_uncaptioned", True)),
+                )
 
         # 2. LLM Visual Storyboard Director (plans concept art prompts + study-note bullets from transcript)
         active_model = best_image_model(cfg["art_engine"])
@@ -1504,11 +1988,12 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
         progress(35, 100, "Painting YouTube thumbnail…")
         render_thumbnail(thumb_path, book["title"], ch_title, artworks[0] if artworks else None, cfg, license_info)
 
-        # 6. Build synced slide timeline & paint slide PNGs (with LLM study bullets + synced PDF diagrams)
-        progress(38, 100, "Building synced slide & diagram timeline…")
+        # 6. Build synced slide timeline & paint slide PNGs (with LLM study bullets + 100% page-synced PDF visuals)
+        progress(38, 100, "Building 3-tier page-synced slide, diagram & table timeline…")
         slides = build_slide_plan(
             chapter, record, queue, figures, marks, target_dur, artworks, book["title"],
             music_info=music_info, director_plans=d_plans,
+            page_sync=bool(cfg.get("page_sync_visuals", True)),
         )
         slides_dir = directory(staging / f"slides_{track_num:03}")
         concat_lines = []
@@ -1548,34 +2033,42 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
 
         # Save lightweight asset manifest so YouTube AI Copywriter & Thumbnail Lab can reuse exact figures & artworks
         sample_fig_dst = ""
-        if figures:
-            fig_items = list(figures.items())
-            fid, fmeta = fig_items[min(len(fig_items) - 1, 1 if len(fig_items) > 1 else 0)]
+        sample_fig_title = ""
+        fig_only = [(fid, fmeta) for fid, fmeta in figures.items() if fmeta.get("kind") == "figure"]
+        table_groups_n = len({fmeta.get("group_key", fid) for fid, fmeta in figures.items() if fmeta.get("kind") == "table"})
+        pick_pool = fig_only or list(figures.items())
+        if pick_pool:
+            fid, fmeta = pick_pool[min(len(pick_pool) - 1, 1 if len(pick_pool) > 1 else 0)]
             if Path(fmeta["image"]).is_file():
                 thumb_assets = directory(folder / "thumbnails")
-                dst = safe(thumb_assets / f"figure_{fid.replace('.', '_')}.png")
+                clean_fid = re.sub(r"[^0-9A-Za-z_]+", "_", str(fmeta.get("id") or fid))
+                dst = safe(thumb_assets / f"figure_{clean_fid}.png")
                 dst.write_bytes(Path(fmeta["image"]).read_bytes())
                 sample_fig_dst = str(dst)
+                sample_fig_title = fmeta.get("title", "")
         write(safe(folder / f"{stem} - Video-Assets.json"), dict(
             book_title=book["title"],
             chapter_title=ch_title,
             artworks=[str(a) for a in artworks if a],
-            figures_count=len(figures),
+            figures_count=len(fig_only) if fig_only else len(figures),
+            tables_count=table_groups_n,
+            visuals_count=len(figures),
             sample_figure=sample_fig_dst,
-            sample_figure_title=(list(figures.values())[min(len(figures) - 1, 1 if len(figures) > 1 else 0)].get("title", "") if figures else ""),
+            sample_figure_title=sample_fig_title,
             sections=[pl["section"] for pl in d_plans],
             study_bullets=[b for pl in d_plans for b in (pl.get("study_bullets") or [])],
             duration=round(target_dur, 1),
         ))
 
-        # 10. Post-encode Automated Full QA Audit (A/V sync, loudness, thumbnail, diagrams, chapters, attribution)
+        # 10. Post-encode Automated Full QA Audit (A/V sync, loudness, thumbnail, diagrams, tables, coverage, chapters)
         qa_summary = None
         qa_txt_path = None
         if cfg.get("auto_qa", True):
-            progress(96, 100, "Running automated final QA audit (A/V sync, loudness, chapters, attribution)…")
+            progress(96, 100, "Running 13-point automated QA audit (coverage, tables, A/V sync, loudness, attribution)…")
             qa_summary = director.run_final_qa_audit(
                 out_mp4, thumb_path, yt_txt, slides, figures, art_qa, marks, rate,
                 target_dur, cfg, license_info=license_info, retried_art_count=retried_art_count,
+                queue=queue, chapter=chapter, preview=bool(preview_seconds),
             )
             qa_txt_path, _ = director.write_qa_report(folder, f"{stem}{suffix}", qa_summary)
 

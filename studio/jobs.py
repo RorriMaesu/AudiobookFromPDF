@@ -25,6 +25,24 @@ def execute(job, session=None):
         root = project(job["key"])
         return check_audio.verify(root, read_book(root), job["edition"], progress,
                                   lambda: (DATA / "stop").exists(), full=job.get("full", False))
+    if job["action"] == "summarize_tables":
+        import director
+        root = project(job["key"])
+        book = read_book(root)
+        pdf_path = read(root / "source.json", {}).get("pdf", "")
+        chosen = set(job.get("chapters") or range(len(book["chapters"])))
+        edits = (job.get("prefs") or {}).get("edits", {})
+        all_res = {}
+        for i, ch in enumerate(book["chapters"]):
+            if i not in chosen or not ch.get("tables"):
+                continue
+            res = director.summarize_chapter_tables(
+                pdf_path, book["title"], ch["title"], ch,
+                root=root, use_llm=True, skip_ids=edits.keys(),
+                progress=progress, cancelled=lambda: (DATA / "stop").exists(),
+            )
+            all_res.update(res)
+        return dict(count=len(all_res), summaries=all_res)
     if job["action"] == "music_bed":
         import music
         root = project(job["key"])
