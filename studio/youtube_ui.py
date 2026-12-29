@@ -1,0 +1,663 @@
+"""YouTube Channel Sign-In, AI Metadata Editor, 4-Card Vision Thumbnail Picker & Publisher Tab."""
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+)
+
+import storage
+from storage import read
+import video
+import youtube_auth
+import youtube_publish
+from window import button, label, line, paper
+
+
+class _SignInThread(QThread):
+    status = Signal(str)
+    finished_auth = Signal(bool, object, str)
+
+    def __init__(self):
+        super().__init__()
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        try:
+            ch = youtube_auth.sign_in(
+                progress=lambda m: self.status.emit(m),
+                cancelled=lambda: self._cancelled,
+            )
+            self.finished_auth.emit(True, ch, "")
+        except Exception as exc:
+            self.finished_auth.emit(False, None, str(exc))
+
+
+class _PlaylistsThread(QThread):
+    loaded = Signal(list, str)
+
+    def run(self):
+        try:
+            pls = youtube_auth.list_playlists()
+            self.loaded.emit(pls, "")
+        except Exception as exc:
+            self.loaded.emit([], str(exc))
+
+
+class OAuthGuideDialog(QDialog):
+    """Guided 60-second Google Cloud Desktop OAuth setup dialog for personal/creator channels."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.imported = False
+        self.setWindowTitle("YouTube OAuth Client Setup")
+        self.resize(620, 440)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 16, 20, 16)
+        outer.setSpacing(10)
+        outer.addLayout(line(label("Connect Google OAuth Desktop Client", "Large"), None, label("DPAPI ENCRYPTED", "Tag")))
+
+        card, c = paper(14)
+        steps = label(
+            "1. Open Google Cloud Console → Create (or pick) a free project.\n"
+            "2. Enable 'YouTube Data API v3' under APIs & Services → Library.\n"
+            "3. Configure OAuth Consent Screen (External → add your Google email under Test Users).\n"
+            "4. Go to Credentials → Create Credentials → OAuth Client ID → Application type: Desktop app → Download JSON.\n"
+            "5. Click 'Import client_secret.json…' below. Your secret & tokens are encrypted with Windows DPAPI."
+        )
+        steps.setWordWrap(True)
+        c.addWidget(steps)
+
+        note = label(
+            "Note: New unverified Google Cloud projects upload videos as Private until you complete Google's free "
+            "YouTube API Compliance Audit. AudiobookFromPDF still uploads your full MP4, AI thumbnail, chapters, "
+            "captions, and playlist automatically and gives you a 1-click YouTube Studio link.",
+            "Hint",
+        )
+        note.setWordWrap(True)
+        c.addWidget(note)
+
+        self.client_status = label("", "Mint")
+        self._refresh_client_status()
+        c.addWidget(self.client_status)
+
+        open_console = button(
+            "Open Google Cloud Console ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/apis/credentials")),
+            "Quiet",
+        )
+        import_btn = button("Import client_secret.json…", self._import_json, "Primary")
+        clear_btn = button("Clear saved client", self._clear_client)
+        c.addLayout(line(open_console, import_btn, None, clear_btn))
+        outer.addWidget(card)
+        outer.addStretch()
+        outer.addLayout(line(None, button("Done", self.accept, "Primary")))
+
+    def _refresh_client_status(self):
+        cl = youtube_auth.load_oauth_client()
+        if cl:
+            self.client_status.setObjectName("Mint")
+            self.client_status.setText(f"●  Desktop OAuth client configured ({cl.get('source', 'custom')}: {cl['client_id'][:22]}…)")
+        else:
+            self.client_status.setObjectName("Hint")
+            self.client_status.setText("○  No OAuth client imported yet.")
+        self.client_status.style().polish(self.client_status)
+
+    def _import_json(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Google OAuth Desktop client JSON", "", "JSON files (*.json)"
+        )
+        if not path:
+            return
+        try:
+            youtube_auth.import_client_secret(path)
+            self.imported = True
+            self._refresh_client_status()
+            QMessageBox.information(
+                self, "OAuth client saved",
+                "Your Google Desktop OAuth client was encrypted and saved. Click 'Sign in with YouTube' to connect your channel.",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not import OAuth JSON", str(exc))
+
+    def _clear_client(self):
+        youtube_auth.clear_custom_client()
+        self._refresh_client_status()
+
+
+class _ThumbCard(QFrame):
+    clicked = Signal(str)
+
+    def __init__(self, cand, is_winner=False, parent=None):
+        super().__init__(parent)
+        self.cand_id = cand["id"]
+        self.cand_image = cand["image"]
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedWidth(164)
+        self.setToolTip(
+            f"{cand['name']}  ·  Score {cand.get('score', 0):.1f}/10\n"
+            f"Mobile readability: {cand.get('mobile_legibility', '?')}/10  ·  "
+            f"Visual appeal: {cand.get('visual_appeal', '?')}/10\n\n"
+            f"{cand.get('verdict', '')}"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(4)
+
+        self.img_lbl = QLabel()
+        self.img_lbl.setFixedSize(150, 84)
+        self.img_lbl.setAlignment(Qt.AlignCenter)
+        pix = QPixmap(cand["image"])
+        if not pix.isNull():
+            self.img_lbl.setPixmap(pix.scaled(150, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        lay.addWidget(self.img_lbl)
+
+        title = QLabel(cand["name"])
+        title.setStyleSheet("font-size: 11px; font-weight: 700; color: #1E1B4B;")
+        title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(title)
+
+        badge_txt = f"★ {cand.get('score', 0):.1f}/10 AI Pick" if is_winner else f"{cand.get('score', 0):.1f}/10"
+        self.score_lbl = QLabel(badge_txt)
+        self.score_lbl.setStyleSheet(
+            "font-size: 10px; font-weight: 700; color: #5B21B6;" if is_winner
+            else "font-size: 10px; color: #64748B;"
+        )
+        self.score_lbl.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.score_lbl)
+        self.set_selected(is_winner)
+
+    def set_selected(self, selected):
+        if selected:
+            self.setStyleSheet(
+                "_ThumbCard { background: #F5F3FF; border: 2px solid #6D28D9; border-radius: 10px; }"
+            )
+        else:
+            self.setStyleSheet(
+                "_ThumbCard { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; }"
+            )
+
+    def mousePressEvent(self, event):
+        self.clicked.emit(self.cand_id)
+        super().mousePressEvent(event)
+
+
+class ChannelPublishTab(QWidget):
+    """Tab 2 inside YouTube Video Studio: YouTube sign-in, AI copywriter, 4-card thumbnail picker & uploader."""
+
+    def __init__(self, dialog, studio):
+        super().__init__(dialog)
+        self.dialog = dialog
+        self.studio = studio
+        self.pub_cfg = youtube_publish.defaults(studio.prefs)
+        self.package = None
+        self.thumb_cards = {}
+        self.selected_thumb_id = ""
+        self.selected_thumb_path = ""
+        self.sign_in_thread = None
+        self.pl_thread = None
+        self.last_upload = None
+
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 6, 0, 0)
+        root_layout.setSpacing(8)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body_host = QWidget()
+        body_host.setObjectName("ScrollBody")
+        body = QVBoxLayout(body_host)
+        body.setContentsMargins(4, 2, 10, 4)
+        body.setSpacing(10)
+
+        # Card 1: YouTube Channel Account
+        acc_card, ac = paper(12)
+        self.avatar_lbl = QLabel()
+        self.avatar_lbl.setFixedSize(42, 42)
+        self.avatar_lbl.setAlignment(Qt.AlignCenter)
+        self.avatar_lbl.setStyleSheet("background: #EDE9FE; border-radius: 21px; font-weight: 700; color: #5B21B6;")
+        self.channel_title = label("Not signed in to YouTube", "Title")
+        self.channel_sub = label("Sign in to publish videos, thumbnails, captions, and playlists from inside the app.", "Hint")
+        self.channel_sub.setWordWrap(True)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(2)
+        info_col.addWidget(self.channel_title)
+        info_col.addWidget(self.channel_sub)
+
+        self.oauth_btn = button("OAuth setup…", self._open_oauth_guide, "Quiet")
+        self.signin_btn = button("Sign in with YouTube", self._start_sign_in, "Primary")
+        self.signout_btn = button("Sign out", self._sign_out)
+        self.signout_btn.hide()
+
+        acc_row = QHBoxLayout()
+        acc_row.setSpacing(10)
+        acc_row.addWidget(self.avatar_lbl)
+        acc_row.addLayout(info_col, 1)
+        acc_row.addWidget(self.oauth_btn)
+        acc_row.addWidget(self.signin_btn)
+        acc_row.addWidget(self.signout_btn)
+        ac.addLayout(acc_row)
+        body.addWidget(acc_card)
+
+        # Card 2: Automation, Privacy, Playlist & Compliance
+        cfg_card, cc = paper(12)
+        self.auto_publish = QCheckBox("Automatically publish to YouTube right after creating a video (Full Auto)")
+        self.auto_publish.setChecked(bool(self.pub_cfg.get("auto_publish", False)))
+        cc.addWidget(self.auto_publish)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(7)
+
+        self.privacy = QComboBox()
+        self.privacy.addItem("Private (Safe review · works before YouTube Audit)", "private")
+        self.privacy.addItem("Unlisted (Share via link)", "unlisted")
+        self.privacy.addItem("Public (Immediate · requires YouTube Audit)", "public")
+        self.privacy.addItem("Scheduled drip (1 chapter every N days)", "scheduled")
+        self.privacy.setCurrentIndex(max(0, self.privacy.findData(self.pub_cfg.get("privacy", "private"))))
+        self.privacy.currentIndexChanged.connect(self._toggle_drip)
+
+        self.drip_days = QSpinBox()
+        self.drip_days.setRange(1, 30)
+        self.drip_days.setValue(int(self.pub_cfg.get("drip_days", 1)))
+        self.drip_days.setPrefix("Every ")
+        self.drip_days.setSuffix(" day(s)")
+        self.drip_hour = QSpinBox()
+        self.drip_hour.setRange(0, 23)
+        self.drip_hour.setValue(int(self.pub_cfg.get("drip_hour", 9)))
+        self.drip_hour.setPrefix("at ")
+        self.drip_hour.setSuffix(":00")
+        self.drip_wrap = QWidget()
+        dw_lay = QHBoxLayout(self.drip_wrap)
+        dw_lay.setContentsMargins(0, 0, 0, 0)
+        dw_lay.setSpacing(6)
+        dw_lay.addWidget(self.drip_days)
+        dw_lay.addWidget(self.drip_hour)
+        dw_lay.addStretch()
+
+        self.playlist = QComboBox()
+        self.playlist.addItem("Auto-create playlist from book title (Recommended)", "auto")
+        self.playlist.addItem("Do not add to a playlist", "none")
+        self.refresh_pl_btn = button("Refresh", self._load_playlists, "Quiet")
+
+        self.schedule_lbl = label("Schedule")
+        grid.addWidget(label("Visibility"), 0, 0)
+        grid.addWidget(self.privacy, 0, 1)
+        grid.addWidget(self.schedule_lbl, 1, 0)
+        grid.addWidget(self.drip_wrap, 1, 1)
+        grid.addWidget(label("Playlist"), 2, 0)
+        grid.addLayout(line((self.playlist, 1), self.refresh_pl_btn), 2, 1)
+        grid.setColumnStretch(1, 1)
+        cc.addLayout(grid)
+
+        self.upload_captions = QCheckBox("Automatically upload synced English closed captions (.srt)")
+        self.upload_captions.setChecked(bool(self.pub_cfg.get("upload_captions", True)))
+        self.require_qa_pass = QCheckBox("Block upload automatically if Automated QA Report flags FAIL")
+        self.require_qa_pass.setChecked(bool(self.pub_cfg.get("require_qa_pass", True)))
+        cc.addWidget(self.upload_captions)
+        cc.addWidget(self.require_qa_pass)
+
+        self.cc_banner = label("", "Mint")
+        self.cc_banner.setWordWrap(True)
+        self.cc_banner.hide()
+        cc.addWidget(self.cc_banner)
+        body.addWidget(cfg_card)
+
+        # Card 3: AI Metadata & 4-Candidate Vision Thumbnail Lab
+        ai_card, mc = paper(12)
+        self.ai_badge = label("AI Copywriter & Vision Thumbnails", "Title")
+        self.ai_badge.setWordWrap(True)
+        self.prep_btn = button("✦ Regenerate AI copy && thumbnails", self._run_prepare, "Quiet")
+        self.prep_btn.setEnabled(bool(dialog.edition))
+        mc.addLayout(line((self.ai_badge, 1), self.prep_btn))
+
+        self.title_picker = QComboBox()
+        self.title_picker.setEditable(True)
+        self.title_picker.setPlaceholderText("Click 'Generate AI copy & 4 thumbnails' or type a YouTube title…")
+        self.title_count = label("0 / 100", "Hint")
+        self.title_picker.editTextChanged.connect(self._update_counts)
+
+        self.desc_edit = QPlainTextEdit()
+        self.desc_edit.setPlaceholderText("AI-generated YouTube description, study bullets, timestamps, Osteon link & attribution…")
+        self.desc_edit.setFixedHeight(108)
+        self.desc_edit.textChanged.connect(self._update_counts)
+        self.desc_count = label("0 / 5000", "Hint")
+
+        self.tags_edit = QLineEdit()
+        self.tags_edit.setPlaceholderText("AI-generated comma-separated search tags…")
+
+        mgrid = QGridLayout()
+        mgrid.setHorizontalSpacing(10)
+        mgrid.setVerticalSpacing(6)
+        mgrid.addWidget(label("Title"), 0, 0)
+        mgrid.addLayout(line((self.title_picker, 1), self.title_count), 0, 1)
+        mgrid.addWidget(label("Description"), 1, 0, Qt.AlignTop)
+        mgrid.addWidget(self.desc_edit, 1, 1)
+        mgrid.addWidget(label(""), 2, 0)
+        mgrid.addLayout(line(None, self.desc_count), 2, 1)
+        mgrid.addWidget(label("Tags"), 3, 0)
+        mgrid.addWidget(self.tags_edit, 3, 1)
+        mgrid.setColumnStretch(1, 1)
+        mc.addLayout(mgrid)
+
+        self.thumbs_header = label("AI Vision Thumbnail Candidates (click any card to choose):", "Hint")
+        mc.addWidget(self.thumbs_header)
+        self.thumbs_row = QHBoxLayout()
+        self.thumbs_row.setSpacing(8)
+        self.thumbs_row.addStretch()
+        mc.addLayout(self.thumbs_row)
+        body.addWidget(ai_card)
+
+        scroll.setWidget(body_host)
+        root_layout.addWidget(scroll, 1)
+
+        # Action bar
+        act_card, act = paper(10)
+        self.pub_status = label(
+            "Sign in and click 'Generate AI copy & 4 thumbnails' or 'Publish to YouTube now'."
+            if dialog.edition else
+            "Create a YouTube video first, or turn on Full Auto above to render + publish in one click."
+        )
+        self.pub_status.setWordWrap(True)
+        act.addWidget(self.pub_status)
+
+        self.publish_btn = button("Publish to YouTube now", self._run_publish, "Primary")
+        self.update_meta_btn = button("Update metadata && thumbnail", self._update_existing, "Quiet")
+        self.update_meta_btn.hide()
+        self.open_studio_btn = button("Open in YouTube Studio ↗", self._open_studio, "Quiet")
+        self.open_studio_btn.hide()
+        self.stop_btn = button("Stop", studio.cancel)
+        self.stop_btn.hide()
+
+        act.addLayout(line(self.publish_btn, self.update_meta_btn, self.open_studio_btn, self.stop_btn, None))
+        root_layout.addWidget(act_card)
+
+        self._toggle_drip()
+        self._refresh_account_ui()
+        self._load_existing_package()
+
+    def _toggle_drip(self):
+        vis = self.privacy.currentData() == "scheduled"
+        self.schedule_lbl.setVisible(vis)
+        self.drip_wrap.setVisible(vis)
+
+    def _update_counts(self):
+        tlen = len(self.title_picker.currentText())
+        dlen = len(self.desc_edit.toPlainText())
+        self.title_count.setText(f"{tlen} / 100")
+        self.desc_count.setText(f"{dlen} / 5000")
+
+    def _refresh_account_ui(self):
+        ch = youtube_auth.connected_channel()
+        cl = youtube_auth.load_oauth_client()
+        if ch:
+            self.channel_title.setText(f"●  {ch.get('title', 'YouTube Channel')}")
+            sub_bits = []
+            if ch.get("custom_url"):
+                sub_bits.append(ch["custom_url"])
+            sub_bits.append(f"{ch.get('video_count', 0)} videos")
+            q = youtube_publish.quota_stats()
+            sub_bits.append(f"Today: {q['uploads']} upload(s)")
+            self.channel_sub.setText("  ·  ".join(sub_bits))
+            av = ch.get("avatar_path")
+            if av and Path(av).is_file():
+                pix = QPixmap(av).scaled(42, 42, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self.avatar_lbl.setPixmap(pix)
+            else:
+                self.avatar_lbl.setText((ch.get("title") or "YT")[:2].upper())
+            self.signin_btn.setText("Switch channel")
+            self.signout_btn.show()
+            self.publish_btn.setEnabled(bool(self.dialog.edition))
+        else:
+            self.avatar_lbl.setPixmap(QPixmap())
+            self.avatar_lbl.setText("YT")
+            self.channel_title.setText("Not signed in to YouTube")
+            if cl:
+                self.channel_sub.setText("OAuth client ready — click 'Sign in with YouTube' to connect your channel.")
+            else:
+                self.channel_sub.setText("Click 'OAuth setup…' to import your free Google Desktop OAuth JSON, then sign in.")
+            self.signin_btn.setText("Sign in with YouTube")
+            self.signout_btn.hide()
+            self.publish_btn.setEnabled(False)
+
+    def _open_oauth_guide(self):
+        dlg = OAuthGuideDialog(self)
+        dlg.exec()
+        dlg.deleteLater()
+        self._refresh_account_ui()
+
+    def _start_sign_in(self):
+        if not youtube_auth.load_oauth_client():
+            self._open_oauth_guide()
+            if not youtube_auth.load_oauth_client():
+                return
+        self.signin_btn.setEnabled(False)
+        self.pub_status.setText("Opening Google sign-in in your browser…")
+        self.sign_in_thread = _SignInThread()
+        self.sign_in_thread.status.connect(self.pub_status.setText)
+        self.sign_in_thread.finished_auth.connect(self._sign_in_done)
+        self.sign_in_thread.start()
+
+    def _sign_in_done(self, ok, ch, err):
+        self.signin_btn.setEnabled(True)
+        if ok and ch:
+            self._refresh_account_ui()
+            self.pub_status.setText(f"Connected to YouTube channel: {ch.get('title')}. Loading playlists…")
+            self._load_playlists()
+        else:
+            self.pub_status.setText(err or "Sign-in did not complete.")
+
+    def _sign_out(self):
+        youtube_auth.sign_out()
+        self._refresh_account_ui()
+        self.pub_status.setText("Signed out of YouTube and removed local encrypted tokens.")
+
+    def _load_playlists(self):
+        if not youtube_auth.connected_channel():
+            return
+        self.refresh_pl_btn.setEnabled(False)
+        self.pl_thread = _PlaylistsThread()
+        self.pl_thread.loaded.connect(self._playlists_loaded)
+        self.pl_thread.start()
+
+    def _playlists_loaded(self, playlists, err):
+        self.refresh_pl_btn.setEnabled(True)
+        if err:
+            self.pub_status.setText(f"Could not refresh playlists: {err}")
+            return
+        prev = self.pub_cfg.get("playlist_id") if self.pub_cfg.get("playlist_mode") == "existing" else self.pub_cfg.get("playlist_mode", "auto")
+        self.playlist.clear()
+        self.playlist.addItem("Auto-create playlist from book title (Recommended)", "auto")
+        self.playlist.addItem("Do not add to a playlist", "none")
+        for pl in playlists:
+            self.playlist.addItem(f"{pl['title']} ({pl['item_count']} videos)", f"pl:{pl['id']}")
+        idx = self.playlist.findData(f"pl:{prev}") if prev and prev not in ("auto", "none") else self.playlist.findData(prev)
+        self.playlist.setCurrentIndex(max(0, idx))
+        self.pub_status.setText(f"Loaded {len(playlists)} YouTube playlist(s).")
+
+    def _load_existing_package(self):
+        if not self.dialog.edition:
+            return
+        exp_dir = Path(self.studio.root) / "exports" / self.dialog.edition
+        if not exp_dir.is_dir():
+            return
+        pkgs = sorted(exp_dir.glob("* - Publish-Package.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if pkgs:
+            pkg = read(pkgs[0], None)
+            if isinstance(pkg, dict):
+                self._apply_package(pkg)
+        # Check publish ledger for existing upload link
+        ledger = youtube_publish.load_ledger(self.studio.root)
+        for key, entry in ledger.items():
+            if key.startswith(f"{self.dialog.edition}/") and entry.get("video_id"):
+                self.last_upload = entry
+                self.open_studio_btn.show()
+                self.update_meta_btn.show()
+                self.pub_status.setText(
+                    f"Already uploaded ({entry.get('privacy', 'private')}): {entry.get('watch_url')} — "
+                    "edit fields above and click 'Update metadata & thumbnail' anytime."
+                )
+                break
+
+    def _apply_package(self, pkg):
+        self.package = dict(pkg)
+        self.title_picker.blockSignals(True)
+        self.title_picker.clear()
+        for opt in (pkg.get("title_options") or [pkg.get("title", "")]):
+            if opt:
+                self.title_picker.addItem(opt)
+        self.title_picker.setCurrentText(pkg.get("title", ""))
+        self.title_picker.blockSignals(False)
+
+        self.desc_edit.setPlainText(pkg.get("description", ""))
+        self.tags_edit.setText(", ".join(pkg.get("tags") or []))
+        self._update_counts()
+
+        if pkg.get("is_noncommercial"):
+            self.cc_banner.setText(
+                f"●  {pkg.get('license_name') or 'CC BY-NC-SA 4.0'} detected — required attribution is locked "
+                "into the description. Remember to keep monetization OFF on this channel."
+            )
+            self.cc_banner.show()
+        else:
+            self.cc_banner.hide()
+
+        # Render 4 clickable AI thumbnail cards
+        while self.thumbs_row.count():
+            item = self.thumbs_row.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+        self.thumb_cards.clear()
+
+        thumbs = pkg.get("thumbnails") or {}
+        cands = thumbs.get("candidates") or []
+        winner_id = pkg.get("selected_thumbnail_id") or thumbs.get("winner_id") or ""
+        if cands:
+            judge = thumbs.get("judge", "Vision AI")
+            self.thumbs_header.setText(f"AI Vision Thumbnail Lab ({judge}) — click any thumbnail to override:")
+            for c in cands:
+                card = _ThumbCard(c, is_winner=(c["id"] == winner_id), parent=self)
+                card.clicked.connect(self._select_thumb)
+                self.thumb_cards[c["id"]] = card
+                self.thumbs_row.addWidget(card)
+            self.thumbs_row.addStretch()
+            self._select_thumb(winner_id or cands[0]["id"])
+
+        qa_str = f" · QA {pkg.get('qa_overall')} ({pkg.get('qa_passed')}/{pkg.get('qa_total')})" if pkg.get("qa_total") else ""
+        self.ai_badge.setText(f"AI Copy & Thumbnails Ready{qa_str}")
+
+    def _select_thumb(self, cand_id):
+        self.selected_thumb_id = cand_id
+        for cid, card in self.thumb_cards.items():
+            card.set_selected(cid == cand_id)
+            if cid == cand_id:
+                self.selected_thumb_path = card.cand_image
+        if self.package is not None:
+            self.package["selected_thumbnail_id"] = cand_id
+            self.package["selected_thumbnail"] = self.selected_thumb_path
+
+    def collect_cfg(self):
+        pl_data = self.playlist.currentData() or "auto"
+        if pl_data.startswith("pl:"):
+            pl_mode, pl_id, pl_title = "existing", pl_data[3:], self.playlist.currentText().rsplit(" (", 1)[0]
+        else:
+            pl_mode, pl_id, pl_title = pl_data, "", ""
+        return {
+            "auto_publish": self.auto_publish.isChecked(),
+            "privacy": self.privacy.currentData() or "private",
+            "drip_days": self.drip_days.value(),
+            "drip_hour": self.drip_hour.value(),
+            "playlist_mode": pl_mode,
+            "playlist_id": pl_id,
+            "playlist_title": pl_title,
+            "upload_captions": self.upload_captions.isChecked(),
+            "require_qa_pass": self.require_qa_pass.isChecked(),
+        }
+
+    def edited_package(self):
+        if not self.package:
+            return None
+        pkg = dict(self.package)
+        pkg["title"] = self.title_picker.currentText().strip()[:100]
+        pkg["description"] = self.desc_edit.toPlainText().strip()[:5000]
+        raw_tags = [t.strip() for t in self.tags_edit.text().split(",") if t.strip()]
+        pkg["tags"] = raw_tags
+        if self.selected_thumb_path:
+            pkg["selected_thumbnail"] = self.selected_thumb_path
+            pkg["selected_thumbnail_id"] = self.selected_thumb_id
+        return pkg
+
+    def set_busy(self, busy):
+        self.prep_btn.setEnabled((not busy) and bool(self.dialog.edition))
+        self.publish_btn.setEnabled((not busy) and bool(self.dialog.edition) and bool(youtube_auth.connected_channel()))
+        self.update_meta_btn.setEnabled((not busy) and bool(self.last_upload))
+        self.stop_btn.setVisible(busy)
+
+    def _run_prepare(self):
+        if self.dialog.running or not self.dialog.edition:
+            return
+        self.dialog.apply_to_studio()
+        self.dialog.set_running(True)
+        self.pub_status.setText("Running AI Copywriter & 4-Candidate Vision Thumbnail Lab…")
+        self.studio.start_youtube_prepare(self.dialog.edition, dialog=self.dialog)
+
+    def _run_publish(self):
+        if self.dialog.running or not self.dialog.edition:
+            return
+        if not youtube_auth.connected_channel():
+            QMessageBox.information(self, "Sign in required", "Sign in to your YouTube channel first.")
+            return
+        self.dialog.apply_to_studio()
+        self.dialog.set_running(True)
+        self.pub_status.setText("Starting QA-gated resumable YouTube upload…")
+        self.studio.start_youtube_publish(
+            self.dialog.edition,
+            package=self.edited_package(),
+            publish_cfg=self.collect_cfg(),
+            dialog=self.dialog,
+        )
+
+    def _update_existing(self):
+        if not self.last_upload or not self.last_upload.get("video_id"):
+            return
+        pkg = self.edited_package()
+        if not pkg:
+            return
+        try:
+            token = youtube_auth.get_valid_access_token()
+            priv = self.privacy.currentData()
+            youtube_publish.update_video_metadata(
+                token, self.last_upload["video_id"], pkg,
+                privacy=priv if priv in ("private", "unlisted", "public") else None,
+            )
+            self.pub_status.setText(f"Updated title, description, tags & thumbnail on YouTube ({self.last_upload['video_id']})!")
+        except Exception as exc:
+            QMessageBox.warning(self, "Update failed", str(exc))
+
+    def _open_studio(self):
+        if self.last_upload and self.last_upload.get("studio_url"):
+            QDesktopServices.openUrl(QUrl(self.last_upload["studio_url"]))
+
+    def on_job_done(self, action, result, message):
+        self.pub_status.setText(message)
+        if action == "youtube_prepare" and isinstance(result, dict):
+            self._apply_package(result)
+        elif action == "youtube_publish" and isinstance(result, dict):
+            self.last_upload = result
+            self.open_studio_btn.show()
+            self.update_meta_btn.show()
+            self._refresh_account_ui()
+            warns = result.get("warnings") or []
+            if warns:
+                self.pub_status.setText(f"Uploaded {result.get('watch_url')} ({result.get('privacy')}) · Note: {warns[0]}")

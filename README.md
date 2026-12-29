@@ -6,7 +6,7 @@
 
 Windows desktop &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; Local ACE-Step 1.5 music &nbsp; · &nbsp; Auto-balanced MP3, M4B & FLAC
 
-[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Listen to Chapter 13 example](examples/README.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [Explore the textbook study](docs/09-Textbook.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
+[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Listen to Chapter 13 example](examples/README.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [YouTube auto-publishing](docs/14-YouTube-Publishing.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
 
 </div>
 
@@ -47,7 +47,8 @@ Turn any chapter audiobook into a ready-to-upload **1080p YouTube study video** 
 - **Local LLM Visual Director (`Qwen3-VL 4B`) & grounded study notes:** Reads each chapter section's actual narration transcript to write bespoke anti-text concept art prompts and extract 2–3 crisp `✦` study takeaway bullets shown alongside the visuals (with automatic zero-VRAM fallback when no LLM is installed).
 - **Fast local GPU artwork (`Z-Image-Turbo` · `FLUX.2 [klein] 4B` · `Qwen-Image 2.1`) + instant CPU fallback:** Select your preferred local image generator right inside **YouTube video** (`Ctrl+Y`) or download fast Apache-2.0 models (**Qwen3-VL 4B**, **Z-Image-Turbo 6B** at ~4s/image, **FLUX.2 [klein] 4B** at ~1.5s/image) directly into any drive/folder via **Models & storage → Download AI Models** using a 10× parallel resumable downloader. Runs strictly sequentially in isolated zero-OOM subprocesses with hash caching, or falls back instantaneously to painted editorial canvases on CPU-only PCs.
 - **Automated Multimodal Vision + Technical QA (`QA-Report.txt`):** Visually inspects every generated artwork with **Qwen3-VL 4B** to catch garbled text, blur, or visual artifacts and automatically regenerates failed images (up to 2 self-healing passes) before encoding — then audits the final MP4 streams, A/V sync drift, EBU R128 loudness & true peak, thumbnail & PDF figure integrity, YouTube 10-second chapter rules, companion study link, and OpenStax / Creative Commons attribution.
-- **Ready to upload in one click:** Outputs `1080p MP4` (with live synced captions & stereo waveform), a `1280×720 Thumbnail.png`, `YouTube.txt` pre-filled with clickable **YouTube Chapter Timestamps**, your companion study link, and auto-detected **OpenStax / Creative Commons** attribution, plus `QA-Report.txt`.
+- **In-App YouTube Channel Sign-In & AI Auto-Publisher ([14-YouTube-Publishing.md](docs/14-YouTube-Publishing.md)):** Sign in to your YouTube channel directly inside **YouTube video (`Ctrl+Y`) → Channel & Auto-Publish** (RFC 8252 PKCE OAuth + Windows DPAPI encrypted tokens). Local **Qwen3-VL 4B** writes 3 SEO title options, a structured description with locked CC attribution, tags, and playlist name, renders **4 distinct `1280×720` thumbnail candidates** (including a **Diagram Study Split** featuring a real extracted PDF diagram), visually ranks them at mobile-feed scale to pick the **★ AI Winner**, enforces the 9-point QA gate, and uploads the MP4 (8 MB resumable chunks), winning thumbnail, auto-playlist entry, and synced English `.srt` captions in one click (**Create + publish to YouTube**).
+- **Ready to upload in one click:** Outputs `1080p MP4` (with live synced captions & stereo waveform), 4 AI-ranked `1280×720` thumbnails, `YouTube.txt`, `Publish-Package.json`, and `QA-Report.txt` — or publishes straight to YouTube with duplicate-safe tracking and 2-second metadata/thumbnail updates.
 
 ## Easy Windows installer, storage choice & in-app model manager
 
@@ -154,7 +155,7 @@ In the HTML prototype, both narrators read the same original passage based on th
 | Topic | Documentation |
 | --- | --- |
 | Product and editor | [Studio](docs/01-Studio.md) · [PDF to script](docs/02-Script.md) · [Desktop guide](docs/11-Desktop.md) |
-| Local AI & audio | [Voice research](docs/03-Voices.md) · [Local models and rollout](docs/10-Local-AI.md) · [Background music & balancing](docs/13-Background-Music.md) |
+| Local AI & audio | [Voice research](docs/03-Voices.md) · [Local models and rollout](docs/10-Local-AI.md) · [Background music & balancing](docs/13-Background-Music.md) · [YouTube auto-publishing](docs/14-YouTube-Publishing.md) |
 | Architecture | [Worker contracts and recovery](docs/04-Engineering.md) · [Storage and installation](docs/05-Storage.md) |
 | Production | [Sound and export](docs/06-Audio.md) · [Pronunciations](docs/12-Pronunciations.md) · [Acceptance tests](docs/08-Verification.md) |
 | Textbooks | [Drive mode](docs/09-Textbook.md) · [Profile JSON](planning/drive-profile.json) · [Measured results](planning/local-results.json) |

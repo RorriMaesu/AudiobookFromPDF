@@ -1857,6 +1857,222 @@ class YouTubeVideoTests(unittest.TestCase):
             storage.MODELS_DIR = orig_models
             (DATA / "music.json").unlink(missing_ok=True)
 
+    def test_youtube_oauth_dpapi_loopback_pkce_and_redaction(self):
+        import io
+        import json
+        import threading
+        import urllib.parse
+        import urllib.request
+        from unittest.mock import patch
+        import diagnostics
+        import youtube_auth
+
+        # 1. Token redaction in diagnostics
+        leaked = "Authorization: Bearer ya29.secret_tok_123 refresh=1//0gABC_xyz GOCSPX-hidden99"
+        redacted = diagnostics.redact(leaked)
+        self.assertNotIn("ya29.secret_tok_123", redacted)
+        self.assertNotIn("1//0gABC_xyz", redacted)
+        self.assertNotIn("GOCSPX-hidden99", redacted)
+
+        # 2. Windows DPAPI encryption round-trip hides plaintext at rest
+        plain = b'{"refresh_token":"1//super-secret-refresh"}'
+        cipher = youtube_auth.dpapi_encrypt(plain)
+        self.assertNotIn(b"super-secret-refresh", cipher)
+        self.assertEqual(youtube_auth.dpapi_decrypt(cipher), plain)
+
+        # 3. Client JSON validation rejects Web client and accepts Desktop app client
+        with self.assertRaises(StudioError):
+            youtube_auth.import_client_secret({"web": {"client_id": "abc.apps.googleusercontent.com"}})
+        imported = youtube_auth.import_client_secret({
+            "installed": {
+                "client_id": "123456-demo.apps.googleusercontent.com",
+                "client_secret": "GOCSPX-demo-secret",
+                "auth_uri": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+        })
+        self.assertEqual(imported["client_id"], "123456-demo.apps.googleusercontent.com")
+        self.assertEqual(youtube_auth.load_oauth_client()["client_secret"], "GOCSPX-demo-secret")
+
+        # 4. Full local loopback PKCE callback + token exchange + channel fetch + refresh + sign_out
+        class FakeResp(io.BytesIO):
+            def __init__(self, obj, status=200):
+                super().__init__(json.dumps(obj).encode("utf8"))
+                self.status = status
+                self.headers = {}
+
+        def fake_urlopen(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "oauth2.googleapis.com/token" in url:
+                body = (req.data or b"").decode("utf8")
+                if "grant_type=refresh_token" in body:
+                    return FakeResp({"access_token": "ya29.refreshed", "expires_in": 3600})
+                return FakeResp({"access_token": "ya29.initial", "refresh_token": "1//refresh_demo", "expires_in": 3600})
+            if "youtube/v3/channels" in url:
+                return FakeResp({"items": [{"id": "UC_TEST_123", "snippet": {"title": "Anatomy Audio Lab", "customUrl": "@anatomylab"}, "statistics": {"videoCount": "4"}, "status": {"longUploadsStatus": "allowed"}}]})
+            if "oauth2.googleapis.com/revoke" in url:
+                return FakeResp({})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def simulate_browser(auth_url):
+            parsed = urllib.parse.urlparse(auth_url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(qs["code_challenge_method"][0], "S256")
+            cb = f"{qs['redirect_uri'][0]}?code=demo_auth_code&state={qs['state'][0]}"
+            def hit():
+                with urllib.request.urlopen(cb, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+            threading.Thread(target=hit, daemon=True).start()
+
+        orig_urlopen = urllib.request.urlopen
+        def selective_urlopen(req, timeout=30):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if "127.0.0.1" in url:
+                return orig_urlopen(req, timeout=timeout)
+            return fake_urlopen(req, timeout=timeout)
+
+        with patch("urllib.request.urlopen", side_effect=selective_urlopen):
+            ch = youtube_auth.sign_in(open_browser=simulate_browser, timeout=10)
+            self.assertEqual(ch["channel_id"], "UC_TEST_123")
+            self.assertEqual(youtube_auth.connected_channel()["title"], "Anatomy Audio Lab")
+
+            # Force token expiry and verify auto-refresh
+            vault = youtube_auth.load_token_vault()
+            vault["expires_at"] = 0
+            youtube_auth.save_token_vault(vault)
+            self.assertEqual(youtube_auth.get_valid_access_token(), "ya29.refreshed")
+
+            youtube_auth.sign_out()
+            self.assertIsNone(youtube_auth.connected_channel())
+        youtube_auth.clear_custom_client()
+
+    def test_youtube_ai_copywriter_thumbnail_lab_and_resumable_publisher(self):
+        import io
+        import json
+        import urllib.error
+        from unittest.mock import patch
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        import storage
+        import thumbnail_lab
+        import youtube_ai
+        import youtube_auth
+        import youtube_publish
+        from video_ui import VideoDialog
+        from window import Studio
+
+        app = QApplication.instance() or QApplication([])
+        base = storage.directory(DATA / "test-yt-pub")
+        root = storage.directory(base / "book")
+        exp = storage.directory(root / "exports" / "ed001")
+        mp4 = exp / "001 - Chapter 13 Nervous System.mp4"
+        mp4.write_bytes(b"MP4DATA" * 40000)  # ~280 KB
+        srt = exp / "001 - Chapter 13 Nervous System.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:03,000\nWelcome to Chapter 13.\n", encoding="utf8")
+        yt_txt = exp / "001 - Chapter 13 Nervous System - YouTube.txt"
+        yt_txt.write_text("Chapters:\n0:00 Chapter 13 Nervous System\n1:00 13.1 Embryology\n", encoding="utf8")
+        qa_json = exp / "001 - Chapter 13 Nervous System - QA-Report.json"
+        qa_json.write_text(json.dumps({"overall": "PASS", "passed_count": 9, "total_checks": 9, "checks": []}), encoding="utf8")
+        (exp / "index.json").write_text("{}", encoding="utf8")
+
+        # Create sample artwork & diagram
+        art_p = exp / "video_art" / "art_00.png"
+        art_p.parent.mkdir(parents=True, exist_ok=True)
+        qart = QImage(640, 360, QImage.Format_RGB32)
+        for x in range(640):
+            for y in range(360):
+                qart.setPixelColor(x, y, QColor((x // 3) % 256, (y // 2) % 256, 180))
+        qart.save(str(art_p), "PNG")
+
+        fig_p = exp / "video_figures" / "fig_13_1.png"
+        fig_p.parent.mkdir(parents=True, exist_ok=True)
+        qart.save(str(fig_p), "PNG")
+
+        book = {"title": "Anatomy and Physiology 2e", "chapters": []}
+        prefs = {
+            "video": {
+                "enabled": True, "theme": "dark", "llm_director": False, "auto_qa": True,
+                "companion_label": "Osteon — Anatomy in dimension",
+                "companion_url": "https://rorrimaesu.github.io/osteon-study/#courses",
+            }
+        }
+
+        # 1. AI Copywriter + 4-Candidate Thumbnail Lab (deterministic fallback mode)
+        pkg = youtube_ai.build_publish_package(root, book, prefs, "ed001")
+        self.assertLessEqual(len(pkg["title"]), 100)
+        self.assertLessEqual(len(pkg["description"]), 5000)
+        self.assertIn("Osteon — Anatomy in dimension", pkg["description"])
+        self.assertIn("0:00 Chapter 13 Nervous System", pkg["description"])
+        self.assertEqual(len(pkg["thumbnails"]["candidates"]), 4)
+        for c in pkg["thumbnails"]["candidates"]:
+            p = Path(c["image"])
+            self.assertTrue(p.is_file() and p.stat().st_size <= 2_000_000)
+
+        # 2. QA Safety Gate blocks FAIL exports
+        fail_pkg = dict(pkg, qa_overall="FAIL")
+        with self.assertRaises(StudioError):
+            youtube_publish.publish_edition(root, book, prefs, "ed001", package=fail_pkg)
+
+        # 3. Full mocked chunked resumable upload (308 + 200) + thumbnail + playlist + captions + duplicate ledger
+        calls = []
+        class FakeYTResp(io.BytesIO):
+            def __init__(self, obj=None, status=200, headers=None):
+                super().__init__(json.dumps(obj or {}).encode("utf8"))
+                self.status = status
+                self.headers = headers or {}
+
+        def fake_yt_urlopen(req, timeout=60):
+            url = req.full_url
+            method = req.get_method()
+            calls.append((method, url))
+            if "uploadType=resumable" in url and method == "POST":
+                return FakeYTResp({}, 200, {"Location": "https://upload.youtube.test/sess1"})
+            if "upload.youtube.test/sess1" in url and method == "PUT":
+                cr = req.get_header("Content-range") or req.get_header("Content-Range") or ""
+                end_part = int(cr.split("-")[1].split("/")[0])
+                tot_part = int(cr.split("/")[1])
+                if end_part + 1 < tot_part:
+                    raise urllib.error.HTTPError(url, 308, "Resume Incomplete", {"Range": f"bytes=0-{end_part}"}, None)
+                return FakeYTResp({"id": "YT_VID_999", "status": {"privacyStatus": "private"}}, 200)
+            if "thumbnails/set" in url:
+                return FakeYTResp({"items": [{}]}, 200)
+            if "youtube/v3/playlists" in url and method == "GET":
+                return FakeYTResp({"items": []}, 200)
+            if "youtube/v3/playlists" in url and method == "POST":
+                return FakeYTResp({"id": "PL_BOOK_1"}, 200)
+            if "youtube/v3/playlistItems" in url and method == "GET":
+                return FakeYTResp({"items": []}, 200)
+            if "youtube/v3/playlistItems" in url and method == "POST":
+                return FakeYTResp({"id": "PLI_1"}, 200)
+            if "upload/youtube/v3/captions" in url:
+                return FakeYTResp({"id": "CAP_1"}, 200)
+            if "youtube/v3/videos" in url and method == "PUT":
+                return FakeYTResp({"id": "YT_VID_999"}, 200)
+            raise AssertionError(f"Unexpected YouTube call: {method} {url}")
+
+        with patch("youtube_auth.get_valid_access_token", return_value="ya29.fake"), \
+             patch("youtube_publish.CHUNK_BYTES", 100_000), \
+             patch("urllib.request.urlopen", side_effect=fake_yt_urlopen):
+            pub = youtube_publish.publish_edition(
+                root, book, prefs, "ed001", package=pkg,
+                publish_cfg={"privacy": "private", "playlist_mode": "auto", "upload_captions": True},
+            )
+            self.assertEqual(pub["video_id"], "YT_VID_999")
+            self.assertTrue(pub["thumbnail_ok"])
+            self.assertTrue(pub["captions_ok"])
+            self.assertEqual(pub["playlist"]["id"], "PL_BOOK_1")
+            self.assertFalse(pub["skipped_duplicate"])
+
+            # Verify duplicate-safe ledger skips re-upload automatically
+            pub2 = youtube_publish.publish_edition(root, book, prefs, "ed001", package=pkg)
+            self.assertTrue(pub2["skipped_duplicate"])
+            self.assertEqual(pub2["video_id"], "YT_VID_999")
+
+            # Verify metadata update works without re-uploading MP4
+            upd = youtube_publish.update_video_metadata("ya29.fake", "YT_VID_999", pkg, privacy="unlisted")
+            self.assertEqual(upd["video_id"], "YT_VID_999")
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.

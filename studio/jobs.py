@@ -40,6 +40,28 @@ def execute(job, session=None):
             lambda: (DATA / "stop").exists(),
             preview_seconds=job.get("preview_seconds"),
         )
+    if job["action"] == "youtube_prepare":
+        import youtube_ai
+        root = project(job["key"])
+        book = read_book(root)
+        return youtube_ai.build_publish_package(
+            root, book, job["prefs"], job["edition"], progress,
+            lambda: (DATA / "stop").exists(),
+            regenerate_thumbnails=bool(job.get("regenerate_thumbnails", True)),
+        )
+    if job["action"] == "youtube_publish":
+        import youtube_publish
+        root = project(job["key"])
+        book = read_book(root)
+        return youtube_publish.publish_edition(
+            root, book, job["prefs"], job["edition"],
+            package=job.get("package"),
+            publish_cfg=job.get("publish_cfg"),
+            progress=progress,
+            cancelled=lambda: (DATA / "stop").exists(),
+            allow_duplicate=bool(job.get("allow_duplicate", False)),
+            schedule_slot=int(job.get("schedule_slot", 0)),
+        )
     if job["action"] == "render":
         import audio
         root = project(job["key"])

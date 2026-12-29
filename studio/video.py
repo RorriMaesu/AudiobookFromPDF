@@ -1546,6 +1546,28 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
         write_youtube_metadata(yt_txt, book["title"], ch_title, marks, rate, cfg,
                                license_info=license_info, voice_label=voice_label, music_info=music_info)
 
+        # Save lightweight asset manifest so YouTube AI Copywriter & Thumbnail Lab can reuse exact figures & artworks
+        sample_fig_dst = ""
+        if figures:
+            fig_items = list(figures.items())
+            fid, fmeta = fig_items[min(len(fig_items) - 1, 1 if len(fig_items) > 1 else 0)]
+            if Path(fmeta["image"]).is_file():
+                thumb_assets = directory(folder / "thumbnails")
+                dst = safe(thumb_assets / f"figure_{fid.replace('.', '_')}.png")
+                dst.write_bytes(Path(fmeta["image"]).read_bytes())
+                sample_fig_dst = str(dst)
+        write(safe(folder / f"{stem} - Video-Assets.json"), dict(
+            book_title=book["title"],
+            chapter_title=ch_title,
+            artworks=[str(a) for a in artworks if a],
+            figures_count=len(figures),
+            sample_figure=sample_fig_dst,
+            sample_figure_title=(list(figures.values())[min(len(figures) - 1, 1 if len(figures) > 1 else 0)].get("title", "") if figures else ""),
+            sections=[pl["section"] for pl in d_plans],
+            study_bullets=[b for pl in d_plans for b in (pl.get("study_bullets") or [])],
+            duration=round(target_dur, 1),
+        ))
+
         # 10. Post-encode Automated Full QA Audit (A/V sync, loudness, thumbnail, diagrams, chapters, attribution)
         qa_summary = None
         qa_txt_path = None

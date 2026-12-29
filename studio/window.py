@@ -24,6 +24,8 @@ import check_audio
 import medical
 import music
 import video
+import youtube_auth
+import youtube_publish
 
 
 def label(value, name="Hint"):
@@ -569,8 +571,16 @@ class Studio(QMainWindow):
         if not self.book or self.prefs is None:
             return
         vcfg = video.defaults(self.prefs)
-        self.video_button.setText("YouTube  ·  Auto" if vcfg["enabled"] else "YouTube video")
-        self.create.setText("Create audiobook + video" if vcfg["enabled"] else "Create audiobook")
+        pcfg = youtube_publish.defaults(self.prefs)
+        if vcfg["enabled"] and pcfg.get("auto_publish"):
+            self.video_button.setText("YouTube  ·  Auto Publish")
+            self.create.setText("Create + publish to YouTube")
+        elif vcfg["enabled"]:
+            self.video_button.setText("YouTube  ·  Auto")
+            self.create.setText("Create audiobook + video")
+        else:
+            self.video_button.setText("YouTube video")
+            self.create.setText("Create audiobook")
 
     def latest_edition(self):
         if self.output and (self.output / "index.json").is_file():
@@ -614,6 +624,30 @@ class Studio(QMainWindow):
         job = dict(action="youtube_video", key=self.key, prefs=self.prefs, edition=edition)
         if preview_seconds:
             job["preview_seconds"] = int(preview_seconds)
+        self.start(job)
+
+    def start_youtube_prepare(self, edition, dialog=None, regenerate_thumbnails=True):
+        if not edition:
+            self.message("Create a YouTube video first.", True)
+            return
+        self.save()
+        self.video_dialog = dialog
+        self.start(dict(
+            action="youtube_prepare", key=self.key, prefs=self.prefs,
+            edition=edition, regenerate_thumbnails=regenerate_thumbnails,
+        ))
+
+    def start_youtube_publish(self, edition, package=None, publish_cfg=None, dialog=None):
+        if not edition:
+            self.message("Create a YouTube video first.", True)
+            return
+        self.save()
+        self.video_dialog = dialog
+        job = dict(action="youtube_publish", key=self.key, prefs=self.prefs, edition=edition)
+        if package is not None:
+            job["package"] = package
+        if publish_cfg is not None:
+            job["publish_cfg"] = publish_cfg
         self.start(job)
 
     def export_settings(self):
@@ -986,7 +1020,7 @@ class Studio(QMainWindow):
                 if not setup:
                     raise StudioError("The local Whisper worker is no longer available.")
                 program = setup[0]
-            elif job["action"] in {"music_bed", "youtube_video"}:
+            elif job["action"] in {"music_bed", "youtube_video", "youtube_prepare", "youtube_publish"}:
                 program = speaker.executable("")
             else:
                 program = speaker.executable(job.get("voice", ""))
@@ -1010,6 +1044,8 @@ class Studio(QMainWindow):
         self.message({"scan": "Opening PDF…", "verify": "Preparing the audio check…",
                       "music_bed": "Preparing local background music…",
                       "youtube_video": "Building YouTube study video…",
+                      "youtube_prepare": "AI Copywriter & Vision Thumbnail Lab working…",
+                      "youtube_publish": "Publishing video to your YouTube channel…",
                       "render": "Preparing the narrator…"}[job["action"]])
         self.worker.start(program, job, key)
 
@@ -1020,7 +1056,7 @@ class Studio(QMainWindow):
         if self.music_dialog:
             self.music_dialog.status.setText(text)
         if self.video_dialog:
-            self.video_dialog.status.setText(text)
+            self.video_dialog.set_progress_text(text)
         self.bar.setRange(0, total)
         self.bar.setValue(done)
 
@@ -1058,6 +1094,7 @@ class Studio(QMainWindow):
         self.bar.hide()
         self.stop.hide()
         auto_video_edition = None
+        auto_publish_edition = None
         if self.stopping and not self.result:
             if job["action"] == "verify":
                 self.message("Audio check stopped. Choose the same check to resume with saved results.")
@@ -1065,6 +1102,10 @@ class Studio(QMainWindow):
                 self.message("Background music generation stopped.")
             elif job["action"] == "youtube_video":
                 self.message("YouTube video export stopped.")
+            elif job["action"] == "youtube_prepare":
+                self.message("AI YouTube metadata & thumbnail prep stopped.")
+            elif job["action"] == "youtube_publish":
+                self.message("YouTube upload paused. Click Publish again anytime to resume.")
             else:
                 self.message("Stopped. Finished recordings are saved for your next run.")
         elif not self.result:
@@ -1083,7 +1124,22 @@ class Studio(QMainWindow):
             art = self.result.get("art_engine", "local art")
             qa_ov = self.result.get("qa_overall", "")
             qa_str = f" · QA {qa_ov} ({self.result.get('qa_passed', 0)}/{self.result.get('qa_total', 0)})" if qa_ov and qa_ov != "SKIPPED" else ""
-            self.message(f"{kind} ready! ({figs} synced PDF diagrams · {art}{qa_str}). Choose Show files.")
+            if (not self.result.get("preview")
+                    and youtube_publish.defaults(self.prefs).get("auto_publish")
+                    and youtube_auth.connected_channel()
+                    and qa_ov != "FAIL"):
+                auto_publish_edition = self.output.name
+                self.message(f"Video ready ({qa_str.strip(' ·')}). Automatically publishing to YouTube next…")
+            else:
+                self.message(f"{kind} ready! ({figs} synced PDF diagrams · {art}{qa_str}). Choose Show files.")
+        elif job["action"] == "youtube_prepare":
+            win_thumb = (self.result.get("thumbnails") or {}).get("winner_name", "AI Pick")
+            self.message(f"AI YouTube metadata & 4 thumbnails ready · Vision Pick: {win_thumb}.")
+        elif job["action"] == "youtube_publish":
+            url = self.result.get("watch_url", "")
+            priv = self.result.get("privacy", "private")
+            dup = " (already published earlier)" if self.result.get("skipped_duplicate") else ""
+            self.message(f"Published to YouTube ({priv}){dup} · {url}")
         elif job["action"] == "verify":
             self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
                          f"{self.result['flagged']:,} recordings flagged. "
@@ -1123,10 +1179,12 @@ class Studio(QMainWindow):
             self.pron_dialog.complete(self.status.text())
         if self.music_dialog and (job["action"] == "music_bed" or job.get("mix_music")):
             self.music_dialog.complete(self.result, self.status.text())
-        if self.video_dialog and job["action"] == "youtube_video":
-            self.video_dialog.complete(self.result, self.status.text())
+        if self.video_dialog and job["action"] in {"youtube_video", "youtube_prepare", "youtube_publish"}:
+            self.video_dialog.complete(self.result, self.status.text(), action=job["action"])
         if auto_video_edition:
             self.start_youtube_video(auto_video_edition)
+        elif auto_publish_edition:
+            self.start_youtube_publish(auto_publish_edition)
 
     def closeEvent(self, event):
         if self.busy:

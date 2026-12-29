@@ -57,6 +57,7 @@ QTabBar::tab { background:#e7ecf7; color:#3b4f6e; border:1px solid #d5ddee; bord
 QTabBar::tab:hover { background:#efefff; color:#4930c1; }
 QTabBar::tab:selected { background:#ffffff; color:#6047db; border-color:#dce3f1; }
 QListWidget { background:white; border:1px solid #dce3f1; border-radius:14px; padding:6px; outline:none; }
+QScrollArea, QWidget#ScrollBody { background:#f2f5fb; border:none; }
 """
 
 

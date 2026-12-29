@@ -18,11 +18,13 @@ _LOCK = threading.Lock()
 _MAX_BYTES = 2 * 1024 * 1024
 _BACKUPS = 3
 _USER_RE = re.compile(r"(?i)([A-Z]:\\Users\\)[^\\/\s]+")
+_SECRET_RE = re.compile(r"(ya29\.[A-Za-z0-9\-_]+|1//[A-Za-z0-9\-_]+|GOCSPX-[A-Za-z0-9\-_]+|Bearer\s+[A-Za-z0-9\-_.]+)")
 
 
 def redact(text):
-    """Strip local Windows usernames from diagnostic logs before saving or copying."""
-    return _USER_RE.sub(r"\1<user>", str(text))
+    """Strip local Windows usernames and any OAuth tokens from diagnostic logs."""
+    out = _USER_RE.sub(r"\1<user>", str(text))
+    return _SECRET_RE.sub("<redacted-token>", out)
 
 
 def log_path():

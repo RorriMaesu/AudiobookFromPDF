@@ -673,8 +673,193 @@ def write_qa_report(folder, stem, qa_data):
     return txt_path, json_path
 
 
+def _run_youtube_meta_worker(job_file):
+    """Isolated GPU subprocess: write YouTube SEO titles, hook, learning bullets, tags, and thumbnail headlines."""
+    spec = json.loads(Path(job_file).read_text("utf8"))
+
+    def emit(done, msg):
+        print("DIRECTOR " + json.dumps(dict(done=done, total=2, status=msg)), flush=True)
+
+    emit(0, f"Loading local AI YouTube copywriter ({spec['label']})…")
+    model, processor = _load_vlm(spec["model_dir"])
+    emit(1, "Writing SEO titles, study description, tags, and thumbnail hooks…")
+
+    sys_prompt = (
+        "You are an expert educational YouTube producer and SEO strategist for an academic study audiobook channel. "
+        "Respond ONLY with valid compact JSON containing keys: "
+        "\"titles\" (array of 3 engaging YouTube titles <= 92 chars each; put the strongest student-friendly title first), "
+        "\"hook\" (2 crisp, inviting sentences introducing what the listener will master in this chapter), "
+        "\"learning_points\" (array of 4-5 concise study takeaways under 110 chars each, grounded strictly in the provided bullets/sections), "
+        "\"tags\" (array of 16-22 high-intent YouTube search tags without '#' symbols, 1-4 words each), "
+        "\"hashtags\" (array of 4 clean #CamelCase hashtags), "
+        "\"playlist_title\" (clean series playlist title <= 90 chars for the whole book), "
+        "\"thumbnail_hooks\" (array of 3 ultra-punchy 2-4 word ALL-CAPS or Title-Case thumbnail headlines), "
+        "\"pinned_comment\" (friendly 2-sentence study question inviting students to test themselves with the companion study app if provided)."
+    )
+    user_prompt = (
+        f"Book: {spec.get('book_title', '')}\n"
+        f"Chapter: {spec.get('chapter_title', '')}\n"
+        f"Duration: {spec.get('duration_label', '')}\n"
+        f"Synced PDF diagrams count: {spec.get('figures_count', 0)}\n"
+        f"Companion study app: {spec.get('companion_label', '')} ({spec.get('companion_url', '')})\n"
+        f"License note: {spec.get('license_name', '')}\n"
+        f"Sections:\n" + "\n".join(f"- {s}" for s in spec.get("sections", [])[:12]) + "\n"
+        f"Key chapter takeaways:\n" + "\n".join(f"- {b}" for b in spec.get("study_bullets", [])[:12]) + "\n\n"
+        "Return ONLY valid JSON."
+    )
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+        {"role": "user", "content": [{"type": "text", "text": user_prompt}]},
+    ]
+    raw = _generate_vlm(model, processor, messages, image=None, max_new_tokens=620)
+    parsed = _extract_json_block(raw) or {}
+    Path(spec["output"]).write_text(json.dumps(dict(meta=parsed), ensure_ascii=False, indent=2), encoding="utf8")
+    emit(2, "AI YouTube metadata ready")
+    del model, processor
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return 0
+
+
+def _run_pick_thumbnail_worker(job_file):
+    """Isolated GPU subprocess: visually score multiple 1280x720 thumbnail candidates at mobile-feed scale."""
+    from PIL import Image
+    spec = json.loads(Path(job_file).read_text("utf8"))
+    candidates = spec["candidates"]
+    total = len(candidates)
+
+    def emit(done, msg):
+        print("DIRECTOR " + json.dumps(dict(done=done, total=total, status=msg)), flush=True)
+
+    emit(0, f"Loading local Vision Thumbnail Judge ({spec['label']})…")
+    model, processor = _load_vlm(spec["model_dir"])
+
+    scored = []
+    for idx, cand in enumerate(candidates, 1):
+        emit(idx - 1, f"Vision AI evaluating thumbnail candidate {idx} of {total} ({cand['name']})…")
+        img_path = Path(cand["image"])
+        if not img_path.is_file():
+            scored.append(dict(id=cand["id"], score=0.0, mobile_legibility=0, visual_appeal=0,
+                               verdict="Thumbnail file missing."))
+            continue
+        # Evaluate at realistic YouTube feed card scale (480x270) so tiny or low-contrast text gets caught!
+        pil_img = Image.open(img_path).convert("RGB")
+        pil_img.thumbnail((480, 270))
+        sys_prompt = (
+            "You are a YouTube thumbnail strategist evaluating a 16:9 study video thumbnail as it appears in a mobile feed. "
+            "Respond ONLY with valid compact JSON: "
+            "{\"overall_score\": 1.0-10.0, \"mobile_legibility\": 1-10, \"visual_appeal\": 1-10, "
+            "\"has_overlap_or_clipping\": true/false, \"verdict\": \"1 concise sentence explaining click-through strength or flaw\"}. "
+            "Reward bold high-contrast readable titles, clean focal imagery, and zero text overlap or clipping."
+        )
+        user_prompt = (
+            f"Video title: {spec.get('chapter_title', '')}\n"
+            f"Candidate style: {cand['name']}\n"
+            "Score this thumbnail honestly and return ONLY JSON."
+        )
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {"role": "user", "content": [
+                {"type": "image"},
+                {"type": "text", "text": user_prompt},
+            ]},
+        ]
+        raw = _generate_vlm(model, processor, messages, image=pil_img, max_new_tokens=180)
+        parsed = _extract_json_block(raw) or {}
+        try:
+            overall = round(max(1.0, min(10.0, float(parsed.get("overall_score", 7.5)))), 1)
+        except (TypeError, ValueError):
+            overall = 7.5
+        try:
+            legib = int(max(1, min(10, float(parsed.get("mobile_legibility", overall)))))
+        except (TypeError, ValueError):
+            legib = int(round(overall))
+        try:
+            appeal = int(max(1, min(10, float(parsed.get("visual_appeal", overall)))))
+        except (TypeError, ValueError):
+            appeal = int(round(overall))
+        has_clip = bool(parsed.get("has_overlap_or_clipping", False))
+        if has_clip:
+            overall = round(max(1.0, overall - 1.5), 1)
+        scored.append(dict(
+            id=cand["id"],
+            score=overall,
+            mobile_legibility=legib,
+            visual_appeal=appeal,
+            has_overlap_or_clipping=has_clip,
+            verdict=" ".join(str(parsed.get("verdict", "Clean readable thumbnail.")).split())[:180],
+        ))
+        emit(idx, f"Thumbnail {cand['name']}: {overall:.1f}/10")
+
+    Path(spec["output"]).write_text(json.dumps(dict(scores=scored), ensure_ascii=False, indent=2), encoding="utf8")
+    del model, processor
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return 0
+
+
+def generate_youtube_metadata(payload, use_llm=True, progress=lambda d, t, m: None, cancelled=lambda: False):
+    """Run cached Qwen3-VL YouTube metadata generation, or return None for deterministic fallback."""
+    llm = discover_director_llm() if use_llm else None
+    if not llm:
+        return None
+    plan_dir = directory(storage.DATA / "video_plans")
+    cache_key = hashlib.sha256(json.dumps(
+        [llm["fingerprint"], payload.get("book_title"), payload.get("chapter_title"),
+         payload.get("sections"), payload.get("study_bullets"), payload.get("companion_url"),
+         payload.get("figures_count")]
+    ).encode("utf8")).hexdigest()[:20]
+    cache_file = safe(plan_dir / f"ytmeta_{cache_key}.json")
+    if cache_file.is_file():
+        cached = read(cache_file, {})
+        if cached.get("meta"):
+            return dict(mode="llm_cached", label=f"{llm['label']} (cached)", meta=cached["meta"])
+
+    data = _invoke_director_subprocess("--youtube-meta", payload, llm, progress, cancelled)
+    if not data or not data.get("meta"):
+        return None
+    write(cache_file, data)
+    return dict(mode="llm", label=llm["label"], meta=data["meta"])
+
+
+def rank_thumbnails_vlm(chapter_title, candidates, use_vlm=True, progress=lambda d, t, m: None, cancelled=lambda: False):
+    """Rank 1280x720 thumbnail candidates using local Qwen3-VL Vision (cached by image hashes)."""
+    llm = discover_director_llm() if use_vlm else None
+    if not llm or not candidates:
+        return None
+    qa_dir = directory(storage.DATA / "video_qa")
+    hashes = []
+    for c in candidates:
+        p = Path(c["image"])
+        hashes.append((c["id"], storage.digest(p)[:12] if p.is_file() else "missing"))
+    cache_key = hashlib.sha256(json.dumps([llm["fingerprint"], chapter_title, hashes]).encode("utf8")).hexdigest()[:20]
+    cache_file = safe(qa_dir / f"thumbqa_{cache_key}.json")
+    if cache_file.is_file():
+        cached = read(cache_file, {})
+        if cached.get("scores"):
+            return dict(mode="vlm_cached", label=f"{llm['label']} (cached)", scores=cached["scores"])
+
+    data = _invoke_director_subprocess(
+        "--pick-thumbnail",
+        dict(chapter_title=chapter_title, candidates=candidates),
+        llm, progress, cancelled,
+    )
+    if not data or not data.get("scores"):
+        return None
+    write(cache_file, data)
+    return dict(mode="vlm", label=llm["label"], scores=data["scores"])
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--plan":
         sys.exit(_run_plan_worker(sys.argv[2]))
     if len(sys.argv) == 3 and sys.argv[1] == "--qa-images":
         sys.exit(_run_qa_images_worker(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--youtube-meta":
+        sys.exit(_run_youtube_meta_worker(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--pick-thumbnail":
+        sys.exit(_run_pick_thumbnail_worker(sys.argv[2]))
