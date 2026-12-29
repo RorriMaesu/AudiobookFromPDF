@@ -753,17 +753,19 @@ def _run_youtube_meta_worker(job_file):
 
     sys_prompt = (
         "You are an expert educational YouTube producer and SEO strategist for an academic study audiobook channel. "
+        "Students search YouTube by textbook/publisher name, chapter number, topic name, and the word 'Audiobook'. "
         "Respond ONLY with valid compact JSON containing keys: "
-        "\"titles\" (array of 3 engaging YouTube titles <= 92 chars each; put the strongest student-friendly title first), "
-        "\"hook\" (2 crisp, inviting sentences introducing what the listener will master in this chapter), "
+        "\"titles\" (array of 3 search-optimized YouTube titles <= 96 chars each; EVERY title MUST include the textbook/publisher name, exact chapter number if present, chapter topic, and the word 'Audiobook' — e.g. 'OpenStax Anatomy & Physiology Chapter 3 Audiobook | The Cellular Level of Organization'; NEVER write generic clickbait like 'Master X in 1hr!'), "
+        "\"hook\" (2 crisp, search-friendly sentences opening with the textbook/publisher name, chapter number, topic, and 'full audiobook', followed by what the listener will learn), "
         "\"learning_points\" (array of 4-5 concise study takeaways under 110 chars each, grounded strictly in the provided bullets/sections), "
-        "\"tags\" (array of 16-22 high-intent YouTube search tags without '#' symbols, 1-4 words each), "
+        "\"tags\" (array of 16-22 high-intent YouTube search tags without '#' symbols, 1-5 words each, prioritizing exact student search queries like textbook + chapter + audiobook plus key chapter terms), "
         "\"hashtags\" (array of 4 clean #CamelCase hashtags), "
         "\"playlist_title\" (clean series playlist title <= 90 chars for the ENTIRE BOOK — NEVER include the individual chapter number or chapter name), "
         "\"thumbnail_hooks\" (array of 3 ultra-punchy 2-4 word ALL-CAPS or Title-Case thumbnail headlines), "
         "\"pinned_comment\" (friendly 2-sentence study question inviting students to test themselves with the companion study app if provided)."
     )
     user_prompt = (
+        f"Publisher / Source Brand: {spec.get('publisher', '') or 'None detected'}\n"
         f"Book: {spec.get('book_title', '')}\n"
         f"Chapter: {spec.get('chapter_title', '')}\n"
         f"Duration: {spec.get('duration_label', '')}\n"
@@ -876,9 +878,9 @@ def generate_youtube_metadata(payload, use_llm=True, progress=lambda d, t, m: No
         return None
     plan_dir = directory(storage.DATA / "video_plans")
     cache_key = hashlib.sha256(json.dumps(
-        [llm["fingerprint"], payload.get("book_title"), payload.get("chapter_title"),
-         payload.get("sections"), payload.get("study_bullets"), payload.get("companion_url"),
-         payload.get("figures_count")]
+        ["seo_v2", llm["fingerprint"], payload.get("publisher"), payload.get("book_title"),
+         payload.get("chapter_title"), payload.get("sections"), payload.get("study_bullets"),
+         payload.get("companion_url"), payload.get("figures_count")]
     ).encode("utf8")).hexdigest()[:20]
     cache_file = safe(plan_dir / f"ytmeta_{cache_key}.json")
     if cache_file.is_file():

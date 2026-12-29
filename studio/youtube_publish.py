@@ -110,8 +110,11 @@ def save_series_playlist(root, playlist_id, title):
     return entry
 
 
-def canonical_series_playlist_title(book_title, has_figures=True):
+def canonical_series_playlist_title(book_title, has_figures=True, publisher=""):
     clean = " ".join(str(book_title or "Audiobook").split()).strip()
+    pub = " ".join(str(publisher or "").split()).strip()
+    if pub and pub.lower() not in clean.lower():
+        clean = f"{pub} {clean}"
     suffix = " — Full Audiobook + Synced Diagrams" if has_figures else " — Full Audiobook"
     if len(clean) + len(suffix) > 140:
         clean = clean[:140 - len(suffix) - 1].rsplit(" ", 1)[0] + "…"
@@ -589,8 +592,8 @@ def upload_captions(access_token, video_id, srt_path, language="en", name="Engli
         return dict(ok=False, note=f"Captions upload warning: {exc}")
 
 
-def update_video_metadata(access_token, video_id, package, privacy=None):
-    """Update title, description, tags, and thumbnail on an already-uploaded YouTube video."""
+def update_video_metadata(access_token, video_id, package, privacy=None, update_thumbnail=True):
+    """Update title, description, tags, and optionally thumbnail on an already-uploaded YouTube video."""
     body = {
         "id": video_id,
         "snippet": {
@@ -611,7 +614,7 @@ def update_video_metadata(access_token, video_id, package, privacy=None):
     youtube_auth.api_json("PUT", "videos", access_token, params={"part": parts}, body=body)
     _record_quota(units=50)
     thumb_res = None
-    if package.get("selected_thumbnail") and Path(package["selected_thumbnail"]).is_file():
+    if update_thumbnail and package.get("selected_thumbnail") and Path(package["selected_thumbnail"]).is_file():
         thumb_res = set_thumbnail(access_token, video_id, package["selected_thumbnail"])
     return dict(video_id=video_id, thumbnail=thumb_res)
 

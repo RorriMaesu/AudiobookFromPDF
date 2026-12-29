@@ -2621,6 +2621,129 @@ class YouTubeVideoTests(unittest.TestCase):
                 self.assertGreaterEqual(btn.height(), sh.height() - 2, f"Clipped button height: {btn.text()!r}")
         win.close()
 
+    def test_youtube_seo_titles_tags_and_retrofit(self):
+        import io
+        import json
+        from unittest.mock import patch
+        import storage
+        import youtube_ai
+        import youtube_publish
+
+        # 1. Exact OpenStax Anatomy & Physiology SEO format across short, normal, and longest (Ch 20) chapters
+        t3 = youtube_ai.build_seo_titles(
+            "Anatomy and Physiology 2e",
+            "Chapter 3 The Cellular Level of Organization",
+            publisher="OpenStax",
+            figures_count=36,
+        )
+        self.assertEqual(
+            t3[0],
+            "OpenStax Anatomy & Physiology Chapter 3 Audiobook | The Cellular Level of Organization",
+        )
+        self.assertLessEqual(len(t3[0]), 100)
+        self.assertEqual(len(t3), 3)
+
+        t20 = youtube_ai.build_seo_titles(
+            "Anatomy and Physiology 2e",
+            "Chapter 20 The Cardiovascular System: Blood Vessels and Circulation",
+            publisher="OpenStax",
+            figures_count=20,
+        )
+        self.assertLessEqual(len(t20[0]), 100)
+        self.assertNotIn("…", t20[0])
+        self.assertIn("OpenStax Anatomy & Physiology", t20[0])
+        self.assertIn("20", t20[0])
+        self.assertIn("Audiobook", t20[0])
+        self.assertIn("Blood Vessels", t20[0])
+
+        # 2. Generalizes cleanly to arbitrary books and non-numbered chapters
+        t_gen = youtube_ai.build_seo_titles(
+            "Principles of Economics, 3rd Edition",
+            "Chapter 4: Supply and Demand",
+        )
+        self.assertEqual(t_gen[0], "Principles of Economics Chapter 4 Audiobook | Supply and Demand")
+
+        t_unnum = youtube_ai.build_seo_titles("Meditations", "Preface")
+        self.assertEqual(t_unnum[0], "Meditations Audiobook | Preface")
+
+        # 3. Clickbait AI titles are rejected while genuine SEO AI variants are accepted
+        self.assertFalse(youtube_ai._is_seo_compliant_title(
+            "Master Cell Membranes & Organelles in 1hr41m",
+            "Anatomy and Physiology 2e",
+            "Chapter 3 The Cellular Level of Organization",
+            publisher="OpenStax",
+        ))
+        self.assertTrue(youtube_ai._is_seo_compliant_title(
+            "OpenStax Anatomy & Physiology Ch. 3 Full Audiobook — Cell Membranes & Organelles",
+            "Anatomy and Physiology 2e",
+            "Chapter 3 The Cellular Level of Organization",
+            publisher="OpenStax",
+        ))
+
+        # 4. Priority search tags appear FIRST and stay inside YouTube's 500-char ceiling
+        tags = youtube_ai._sanitize_tags(
+            ["phospholipid bilayer", "mitochondria", "organelles"],
+            "Anatomy and Physiology 2e",
+            "Chapter 3 The Cellular Level of Organization",
+            publisher="OpenStax",
+        )
+        self.assertIn("OpenStax Anatomy Chapter 3 audiobook", tags[:4])
+        self.assertIn("OpenStax Anatomy and Physiology Chapter 3 audiobook", tags[:6])
+        self.assertLessEqual(sum(len(t) + (3 if " " in t else 1) for t in tags), 470)
+
+        # 5. Refresh existing Publish-Package preserves thumbnails/footer & update_video_metadata skips thumb when requested
+        base = storage.directory(DATA / "test-seo-retrofit")
+        root = storage.directory(base / "book")
+        exp = storage.directory(root / "exports" / "ed_seo")
+        mp4 = exp / "001 - Chapter 3 The Cellular Level of Organization.mp4"
+        mp4.write_bytes(b"MP4" * 100)
+        thumb = exp / "001 - Chapter 3 The Cellular Level of Organization - Thumbnail.jpg"
+        thumb.write_bytes(b"JPG" * 10)
+        pkg_file = exp / "001 - Chapter 3 The Cellular Level of Organization - Publish-Package.json"
+        pkg_file.write_text(json.dumps({
+            "version": 1,
+            "edition": "ed_seo",
+            "book_title": "Anatomy and Physiology 2e",
+            "chapter_title": "Chapter 3 The Cellular Level of Organization",
+            "title": "Master Cell Membranes & Organelles in 1hr41m",
+            "description": "Dive into cell membranes.\n\nChapters:\n0:00 Intro\n\nAccess for free at openstax.org",
+            "tags": ["cell membrane", "organelles"],
+            "category_id": "27",
+            "language": "en",
+            "selected_thumbnail": str(thumb),
+        }), encoding="utf8")
+
+        with patch("video.detect_license", return_value={"publisher": "OpenStax", "license_name": "CC BY-NC-SA 4.0"}):
+            refreshed = youtube_ai.refresh_publish_package_seo(
+                root, {"title": "Anatomy and Physiology 2e"}, {}, "ed_seo", mp4_path=mp4,
+            )
+        self.assertEqual(
+            refreshed["title"],
+            "OpenStax Anatomy & Physiology Chapter 3 Audiobook | The Cellular Level of Organization",
+        )
+        self.assertIn("Access for free at openstax.org", refreshed["description"])
+        self.assertIn("OpenStax Anatomy & Physiology 2e", refreshed["description"])
+        self.assertIn("OpenStax Anatomy Chapter 3 audiobook", refreshed["tags"])
+
+        seen_urls = []
+        class FakeResp(io.BytesIO):
+            status = 200
+            headers = {}
+            def __init__(self, obj):
+                super().__init__(json.dumps(obj).encode("utf8"))
+
+        def fake_urlopen(req, timeout=60):
+            seen_urls.append((req.get_method(), req.full_url))
+            return FakeResp({"id": "VID_3"})
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = youtube_publish.update_video_metadata(
+                "ya29.fake", "VID_3", refreshed, update_thumbnail=False,
+            )
+        self.assertIsNone(res["thumbnail"])
+        self.assertEqual(len(seen_urls), 1)
+        self.assertIn("youtube/v3/videos", seen_urls[0][1])
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.

@@ -295,9 +295,24 @@ def art_engines():
     return available
 
 
+def infer_publisher_from_text(text):
+    """Detect well-known open educational textbook publishers from front matter or attribution text."""
+    lower = str(text or "").lower()
+    for marker, brand in (
+        ("openstax", "OpenStax"),
+        ("libretexts", "LibreTexts"),
+        ("mit opencourseware", "MIT OpenCourseWare"),
+        ("ck-12", "CK-12"),
+    ):
+        if marker in lower:
+            return brand
+    return ""
+
+
 def detect_license(pdf_path):
     """Inspect opening pages of the PDF for OpenStax or Creative Commons attribution notices."""
-    result = dict(short_footer="", full_credit="", is_noncommercial=False, license_name="", source_url="")
+    result = dict(short_footer="", full_credit="", is_noncommercial=False,
+                  license_name="", source_url="", publisher="")
     if not pdf_path or not Path(pdf_path).is_file():
         return result
     try:
@@ -319,6 +334,8 @@ def detect_license(pdf_path):
         lic = "CC BY 4.0"
     is_nc = "NC" in lic or "noncommercial" in lower or "non-commercial" in lower
 
+    publisher = infer_publisher_from_text(blob)
+
     if "openstax" in lower:
         short = "Access for free at openstax.org" + (f"  ·  {lic}" if lic else "")
         lic_url = (
@@ -333,10 +350,12 @@ def detect_license(pdf_path):
             "Independent educational adaptation unaffiliated with OpenStax."
         )
         return dict(short_footer=short, full_credit=full, is_noncommercial=is_nc,
-                    license_name=lic, source_url=source_url)
-    if lic:
-        return dict(short_footer=f"Source license: {lic}", full_credit=f"Licensed under {lic}.",
-                    is_noncommercial=is_nc, license_name=lic, source_url=source_url)
+                    license_name=lic, source_url=source_url, publisher="OpenStax")
+    if lic or publisher:
+        short = f"Source license: {lic}" if lic else ""
+        full = f"Licensed under {lic}." if lic else ""
+        return dict(short_footer=short, full_credit=full, is_noncommercial=is_nc,
+                    license_name=lic, source_url=source_url, publisher=publisher)
     return result
 
 
