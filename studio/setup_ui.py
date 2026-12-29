@@ -5,7 +5,7 @@ import shutil
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
@@ -301,7 +301,14 @@ class SetupDialog(QDialog):
         layout.addWidget(store_card)
 
         diag_card, diag = paper(14)
-        diag.addWidget(label("Troubleshooting and diagnostics", "Title"))
+        diag.addWidget(label("Tutorial, troubleshooting and diagnostics", "Title"))
+        import tutorial_ui
+        self.tutorial_startup_chk = QCheckBox("Show animated interactive tutorial automatically for first-time startup")
+        self.tutorial_startup_chk.setChecked(not tutorial_ui.is_disabled())
+        self.tutorial_startup_chk.toggled.connect(lambda checked: tutorial_ui.set_disabled(not checked))
+        replay_tut = button("Replay animated tutorial", self._replay_tutorial, "Quiet")
+        diag.addLayout(line(self.tutorial_startup_chk, None, replay_tut))
+
         diag_note = label(
             "Worker logs are saved locally with usernames redacted. Copy a summary if you ever need to report an issue."
         )
@@ -313,6 +320,11 @@ class SetupDialog(QDialog):
         layout.addWidget(diag_card)
         layout.addStretch()
         return tab
+
+    def _replay_tutorial(self):
+        self.accept()
+        if hasattr(self.studio, "show_tutorial"):
+            self.studio.show_tutorial()
 
     # ── Model Manager Logic ─────────────────────────────────────────────────────
     def _update_models_space(self):

@@ -119,27 +119,33 @@ class Studio(QMainWindow):
         self.library_button = button("Library", self.show_library)
         self.library_button.hide()
         self.open_button = button("Open PDF", self.choose, "Quiet")
-        self.music_button = button("Background music", self.music_settings)
+        self.music_button = button("Music", self.music_settings)
         self.music_button.setToolTip("Automatically generate local background music and auto-balance under narration (Ctrl+M).")
         self.music_button.hide()
-        self.video_button = button("YouTube video", self.video_settings)
-        self.video_button.setToolTip("Create 1080p YouTube study videos with synced PDF diagrams, local art, captions, and chapters (Ctrl+Y).")
+        self.video_button = button("YouTube", self.video_settings)
+        self.video_button.setToolTip("Create 1080p YouTube study videos & auto-publish to your channel (Ctrl+Y).")
         self.video_button.hide()
-        self.export_button = button("Export options", self.export_settings)
+        self.export_button = button("Export", self.export_settings)
         self.export_button.setToolTip("Metadata, cover art, lossless FLAC, transcripts, and export destination (Ctrl+E).")
         self.export_button.hide()
-        self.speech_button = button("Speech settings", self.speech_settings)
+        self.speech_button = button("Speech", self.speech_settings)
+        self.speech_button.setToolTip("Measurement reading, abbreviations, and GPU narration settings.")
         self.speech_button.hide()
-        self.check_button = button("Check audio", self.check_export)
+        self.check_button = button("Check", self.check_export)
         self.check_button.hide()
-        self.setup_button = button("Models && storage", self.setup_local_ai)
-        self.setup_button.setToolTip("Download AI models, choose where books and models live, and check diagnostics.")
-        self.files = button("Show files", self.reveal)
+        self.setup_button = button("Models", self.setup_local_ai)
+        self.setup_button.setToolTip("Models & storage: download AI models, choose where books and models live, and diagnostics.")
+        self.tutorial_button = button("? Guide", self.show_tutorial, "Quiet")
+        self.tutorial_button.setToolTip("Open the animated interactive tutorial or live button spotlight tour (Ctrl+H).")
+        self.files = button("Files", self.reveal)
+        self.files.setToolTip("Open the finished exports folder.")
         self.files.setEnabled(False)
-        main.addLayout(line(label("AudiobookFromPDF", "Logo"), label("  /  LISTENING STUDIO", "Tag"),
-                            None, label("●  Local   ", "Mint"), self.library_button,
+        self.brand_sub = label("  /  LISTENING STUDIO", "Tag")
+        self.local_tag = label("●  Local  ", "Mint")
+        main.addLayout(line(label("AudiobookFromPDF", "Logo"), self.brand_sub,
+                            None, self.local_tag, self.library_button,
                             self.music_button, self.video_button, self.speech_button, self.export_button,
-                            self.check_button, self.setup_button, self.files, self.open_button, gap=6))
+                            self.check_button, self.setup_button, self.tutorial_button, self.files, self.open_button, gap=5))
         self.hero = Banner()
         main.addWidget(self.hero)
         self.stack = QStackedWidget()
@@ -222,6 +228,7 @@ class Studio(QMainWindow):
             ("Ctrl+Y", lambda: self.video_settings() if self.book and self.video_button.isEnabled() else None),
             ("Ctrl+E", lambda: self.export_settings() if self.book and self.export_button.isEnabled() else None),
             ("Ctrl+P", lambda: self.pronunciations() if self.book and self.terms_button.isEnabled() else None),
+            ("Ctrl+H", lambda: self.show_tutorial() if not self.busy else None),
             ("Ctrl+Return", lambda: self.export() if self.book and self.create.isEnabled() and not self.busy else None),
             ("F1", self.show_shortcuts),
         ):
@@ -238,6 +245,7 @@ class Studio(QMainWindow):
             "Ctrl+Y   YouTube study video studio (MP4 + Thumbnail + Chapters)\n"
             "Ctrl+P   Pronunciations\n"
             "Ctrl+E   Book metadata & export options\n"
+            "Ctrl+H   Animated tutorial & live button tour\n"
             "Ctrl+Enter   Create audiobook\n"
             "F1   Show this shortcut list",
         )
@@ -311,6 +319,8 @@ class Studio(QMainWindow):
         for w in (self.library_button, self.music_button, self.video_button, self.export_button,
                   self.speech_button, self.check_button):
             w.hide()
+        self.brand_sub.show()
+        self.local_tag.show()
         self.hero.describe("LOCAL AUDIOBOOK STUDIO", "Bring a book to life.",
                            "From PDF to chaptered audio with auto-balanced local music.", "", "")
         self.message("Choose a recent book or drop a new PDF onto the window.")
@@ -450,6 +460,8 @@ class Studio(QMainWindow):
         self.view.setCurrentIndex(0)
         self.stack.setCurrentIndex(1)
         self.dock.show()
+        self.brand_sub.hide()
+        self.local_tag.hide()
         self.library_button.show()
         self.music_button.show()
         self.video_button.show()
@@ -539,7 +551,7 @@ class Studio(QMainWindow):
             self.music_badge.setText(f"♪  {spec['mood_title']} · {cfg['balance']}")
             self.preview_with_music.show()
         else:
-            self.music_button.setText("Background music")
+            self.music_button.setText("Music")
             self.music_badge.setText("♪  Music off")
             self.preview_with_music.hide()
             self.preview_with_music.setChecked(False)
@@ -575,13 +587,13 @@ class Studio(QMainWindow):
         vcfg = video.defaults(self.prefs)
         pcfg = youtube_publish.defaults(self.prefs)
         if vcfg["enabled"] and pcfg.get("auto_publish"):
-            self.video_button.setText("YouTube  ·  Auto Publish")
+            self.video_button.setText("YouTube · Pub")
             self.create.setText("Create + publish to YouTube")
         elif vcfg["enabled"]:
             self.video_button.setText("YouTube  ·  Auto")
             self.create.setText("Create audiobook + video")
         else:
-            self.video_button.setText("YouTube video")
+            self.video_button.setText("YouTube")
             self.create.setText("Create audiobook")
 
     def latest_edition(self):
@@ -677,6 +689,30 @@ class Studio(QMainWindow):
             self.message("Local AI configuration refreshed.")
         dialog.deleteLater()
 
+    def show_tutorial(self, start_step=0):
+        if self.busy:
+            return
+        from tutorial_ui import SpotlightOverlay, TutorialDialog
+        dlg = TutorialDialog(self, start_step=start_step)
+        dlg.exec()
+        want_spotlight = dlg.launch_spotlight
+        dlg.deleteLater()
+        if want_spotlight:
+            self.start_spotlight_tour()
+
+    def start_spotlight_tour(self):
+        from tutorial_ui import SpotlightOverlay
+        overlay = SpotlightOverlay(self)
+        overlay.show()
+        overlay.raise_()
+        overlay.setFocus()
+        self._spotlight = overlay
+
+    def maybe_show_tutorial(self):
+        from tutorial_ui import should_auto_show
+        if should_auto_show() and not self.busy and self.isVisible():
+            self.show_tutorial()
+
     def speech_settings(self):
         chapter = self.book["chapters"][self.list.currentRow()]
         dialog = SpeechOptions(self, chapter, self.current, self.prefs, self.book["structured"])
@@ -727,7 +763,7 @@ class Studio(QMainWindow):
             return
         report = self.has_report()
         self.check_button.setVisible(bool(report or check_audio.runtime()))
-        self.check_button.setText("Audio report" if report else "Check audio")
+        self.check_button.setText("Report" if report else "Check")
         self.check_button.setToolTip("Review your latest MP3 export. Check a sample or every recording.")
         self.check_button.setEnabled(not self.busy and not self.apply_text.isEnabled()
                                      and (self.output / "index.json").exists())

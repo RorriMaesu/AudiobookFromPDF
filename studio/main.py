@@ -65,6 +65,9 @@ def main():
     window.show()
     if len(sys.argv) > 1:
         window.open_pdf(Path(sys.argv[1]))
+    else:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(350, window.maybe_show_tutorial)
     return app.exec()
 
 

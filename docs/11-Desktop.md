@@ -161,7 +161,7 @@ Set up both synthetic voices as described above. Close other GPU jobs. From the 
 - **Export options (`Ctrl+E`):** Set audiobook title, author, narrator credit, release year, embedded cover artwork (`.jpg`/`.png`) for M4B & MP3, audio bitrates, dry-narration loudness normalization, lossless **FLAC** chapter masters, sample-accurate **WebVTT + SRT** transcripts, and an optional copy destination folder.
 - **Models & storage:** Click **Models & storage** in the header to choose where models install, download optional AI packs with pause/resume, link an existing ComfyUI portable folder read-only, move your library or models to another drive, clean temporary/preview files, or copy a privacy-redacted diagnostic report.
 - **Keep-awake & crash safety:** Windows sleep is paused automatically while exports or model downloads run, worker `stderr` is logged to `logs/studio.log` with usernames redacted, and uncaught UI errors display a friendly dialog with details instead of closing silently.
-- **Shortcuts (`F1`):** `Ctrl+O` open PDF, `Ctrl+S` save edit, `Ctrl+F` find in chapter, `Ctrl+M` background music, `Ctrl+Y` YouTube study video, `Ctrl+P` pronunciations, `Ctrl+E` export options, `Ctrl+Enter` create audiobook.
+- **Shortcuts (`F1`):** `Ctrl+O` open PDF, `Ctrl+S` save edit, `Ctrl+F` find in chapter, `Ctrl+M` background music, `Ctrl+Y` YouTube study video, `Ctrl+P` pronunciations, `Ctrl+E` export options, `Ctrl+H` animated tutorial & live button spotlight tour (skippable with `Esc` and disableable in one click), `Ctrl+Enter` create audiobook.
 
 ## Storage and privacy
 

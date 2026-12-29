@@ -2141,6 +2141,63 @@ class YouTubeVideoTests(unittest.TestCase):
             upd = youtube_publish.update_video_metadata("ya29.fake", "YT_VID_999", pkg, privacy="unlisted")
             self.assertEqual(upd["video_id"], "YT_VID_999")
 
+    def test_animated_tutorial_skip_disable_scenes_and_spotlight(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        import tutorial_ui
+        from setup_ui import SetupDialog
+        from window import Studio
+
+        app = QApplication.instance() or QApplication([])
+        tutorial_ui.state_path().unlink(missing_ok=True)
+        self.assertFalse(tutorial_ui.is_disabled())
+
+        # 1. Exercise all 8 animated scenes across multiple animation phases
+        win = Studio()
+        win.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dlg = tutorial_ui.TutorialDialog(win)
+        dlg.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dlg.show()
+        self.assertEqual(len(dlg.step_btns), 8)
+        for idx in range(8):
+            dlg.go_step(idx)
+            for phase in (0.3, 1.9, 3.6):
+                dlg.stage.t = phase
+                dlg.stage.grab()
+        self.assertTrue(dlg.stage.toggle_pause())
+        self.assertFalse(dlg.stage.toggle_pause())
+
+        # 2. Permanent disable checkbox + Skip persists cleanly
+        dlg.disable_chk.setChecked(True)
+        self.assertTrue(tutorial_ui.is_disabled())
+        dlg._skip_now()
+        st = tutorial_ui.load_state()
+        self.assertTrue(st["skipped"])
+        self.assertTrue(st["disabled"])
+
+        # 3. SetupDialog Tab 3 reflects & toggles tutorial startup preference
+        sdlg = SetupDialog(win)
+        self.assertFalse(sdlg.tutorial_startup_chk.isChecked())
+        sdlg.tutorial_startup_chk.setChecked(True)
+        self.assertFalse(tutorial_ui.is_disabled())
+        sdlg.reject()
+
+        # 4. Live SpotlightOverlay highlights real controls and clamps coach card inside window
+        win.show()
+        app.processEvents()
+        overlay = tutorial_ui.SpotlightOverlay(win)
+        overlay.show()
+        app.processEvents()
+        self.assertGreaterEqual(len(overlay.steps), 2)
+        for idx in range(len(overlay.steps)):
+            overlay.go(idx, animate=False)
+            app.processEvents()
+            self.assertGreaterEqual(overlay.card.x(), 0)
+            self.assertGreaterEqual(overlay.card.y(), 0)
+            self.assertLessEqual(overlay.card.x() + overlay.card.width(), win.width())
+        overlay.finish_tour()
+        win.close()
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.
