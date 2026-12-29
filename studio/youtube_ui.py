@@ -286,8 +286,7 @@ class ChannelPublishTab(QWidget):
         dw_lay.addStretch()
 
         self.playlist = QComboBox()
-        self.playlist.addItem("Auto-create playlist from book title (Recommended)", "auto")
-        self.playlist.addItem("Do not add to a playlist", "none")
+        self._populate_default_playlist_options()
         self.refresh_pl_btn = button("Refresh", self._load_playlists, "Quiet")
 
         self.schedule_lbl = label("Schedule")
@@ -386,6 +385,19 @@ class ChannelPublishTab(QWidget):
         self._refresh_account_ui()
         self._load_existing_package()
 
+    def _populate_default_playlist_options(self):
+        saved_series = youtube_publish.load_series_playlist(self.studio.root)
+        raw_book = ((self.studio.prefs or {}).get("export") or {}).get("title") or (self.studio.book or {}).get("title") or "Book"
+        import re
+        clean_book = re.split(r"\s+[—–-]\s+Chapter\b", raw_book, maxsplit=1, flags=re.I)[0].strip() or raw_book
+        if saved_series and saved_series.get("title"):
+            auto_lbl = f"● Series playlist (auto-linked): {saved_series['title']}"
+        else:
+            auto_lbl = f"Auto-create series playlist on 1st video ({clean_book} — Full Audiobook)"
+        self.playlist.clear()
+        self.playlist.addItem(auto_lbl, "auto")
+        self.playlist.addItem("Do not add to a playlist", "none")
+
     def _toggle_drip(self):
         vis = self.privacy.currentData() == "scheduled"
         self.schedule_lbl.setVisible(vis)
@@ -476,9 +488,7 @@ class ChannelPublishTab(QWidget):
             self.pub_status.setText(f"Could not refresh playlists: {err}")
             return
         prev = self.pub_cfg.get("playlist_id") if self.pub_cfg.get("playlist_mode") == "existing" else self.pub_cfg.get("playlist_mode", "auto")
-        self.playlist.clear()
-        self.playlist.addItem("Auto-create playlist from book title (Recommended)", "auto")
-        self.playlist.addItem("Do not add to a playlist", "none")
+        self._populate_default_playlist_options()
         for pl in playlists:
             self.playlist.addItem(f"{pl['title']} ({pl['item_count']} videos)", f"pl:{pl['id']}")
         idx = self.playlist.findData(f"pl:{prev}") if prev and prev not in ("auto", "none") else self.playlist.findData(prev)
@@ -657,7 +667,15 @@ class ChannelPublishTab(QWidget):
             self.last_upload = result
             self.open_studio_btn.show()
             self.update_meta_btn.show()
+            self._populate_default_playlist_options()
             self._refresh_account_ui()
+            pl = result.get("playlist") or {}
+            pl_note = ""
+            if pl.get("ok") and pl.get("title"):
+                verb = "Created & linked series playlist" if pl.get("created") else "Added to series playlist"
+                pl_note = f" · {verb}: {pl['title']}"
             warns = result.get("warnings") or []
             if warns:
-                self.pub_status.setText(f"Uploaded {result.get('watch_url')} ({result.get('privacy')}) · Note: {warns[0]}")
+                self.pub_status.setText(f"Uploaded {result.get('watch_url')} ({result.get('privacy')}){pl_note} · Note: {warns[0]}")
+            elif pl_note:
+                self.pub_status.setText(f"Published {result.get('watch_url')} ({result.get('privacy')}){pl_note}")

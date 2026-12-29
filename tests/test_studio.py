@@ -2062,12 +2062,28 @@ class YouTubeVideoTests(unittest.TestCase):
             self.assertTrue(pub["thumbnail_ok"])
             self.assertTrue(pub["captions_ok"])
             self.assertEqual(pub["playlist"]["id"], "PL_BOOK_1")
+            self.assertTrue(pub["playlist"]["created"])
             self.assertFalse(pub["skipped_duplicate"])
+            self.assertEqual(youtube_publish.load_series_playlist(root)["id"], "PL_BOOK_1")
 
             # Verify duplicate-safe ledger skips re-upload automatically
             pub2 = youtube_publish.publish_edition(root, book, prefs, "ed001", package=pkg)
             self.assertTrue(pub2["skipped_duplicate"])
             self.assertEqual(pub2["video_id"], "YT_VID_999")
+
+            # Verify 2nd chapter in the same book automatically reuses exact saved series playlist (ZERO new playlist created!)
+            mp4_ch14 = exp / "002 - Chapter 14 Somatic Nervous System.mp4"
+            mp4_ch14.write_bytes(b"MP4DATA" * 40000)
+            pkg_ch14 = dict(pkg, mp4=str(mp4_ch14), title="Chapter 14 Somatic Nervous System", chapter_title="Chapter 14 Somatic Nervous System")
+            pl_posts_before = sum(1 for m, u in calls if m == "POST" and "youtube/v3/playlists" in u)
+            pub_ch14 = youtube_publish.publish_edition(
+                root, book, prefs, "ed001", package=pkg_ch14,
+                publish_cfg={"privacy": "private", "playlist_mode": "auto", "upload_captions": True},
+            )
+            pl_posts_after = sum(1 for m, u in calls if m == "POST" and "youtube/v3/playlists" in u)
+            self.assertEqual(pl_posts_after, pl_posts_before)  # Must NOT create a second playlist!
+            self.assertEqual(pub_ch14["playlist"]["id"], "PL_BOOK_1")
+            self.assertFalse(pub_ch14["playlist"]["created"])
 
             # Verify metadata update works without re-uploading MP4
             upd = youtube_publish.update_video_metadata("ya29.fake", "YT_VID_999", pkg, privacy="unlisted")

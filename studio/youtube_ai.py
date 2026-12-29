@@ -309,10 +309,16 @@ def build_publish_package(
     )
     tags = _sanitize_tags(meta.get("tags"), book_title, chapter_title)
     hashtags = _sanitize_hashtags(meta.get("hashtags"))
-    playlist_title = _sanitize_title(
-        meta.get("playlist_title") or f"{book_title} — Full Audiobook + Synced Diagrams",
-        f"{book_title} Audiobook",
-    )
+    # Book-level series playlist title (consistent across every chapter in the book!)
+    import youtube_publish
+    saved_series = youtube_publish.load_series_playlist(root)
+    if saved_series and saved_series.get("title"):
+        playlist_title = saved_series["title"]
+    else:
+        playlist_title = _sanitize_title(
+            youtube_publish.canonical_series_playlist_title(book_title, has_figures=bool(figures)),
+            f"{book_title} — Full Audiobook",
+        )
     pinned_comment = " ".join(str(meta.get("pinned_comment") or "").split()) or (
         f"Studying {chapter_title}? Use the chapter timestamps to jump straight to any section"
         + (f", and practice actively with {cfg.get('companion_label') or 'our companion app'}: {cfg.get('companion_url')}" if cfg.get("companion_url") else ".")

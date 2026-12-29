@@ -63,6 +63,36 @@ def ledger_path(root):
     return safe(Path(root) / "youtube_uploads.json")
 
 
+def series_playlist_path(root):
+    return safe(Path(root) / "youtube_series.json")
+
+
+def load_series_playlist(root):
+    """Return the saved YouTube playlist linked to this book series ({id, title}), or None."""
+    data = read(series_playlist_path(root), {})
+    if isinstance(data, dict) and data.get("id"):
+        return data
+    return None
+
+
+def save_series_playlist(root, playlist_id, title):
+    entry = dict(
+        id=str(playlist_id),
+        title=str(title),
+        updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    write(series_playlist_path(root), entry)
+    return entry
+
+
+def canonical_series_playlist_title(book_title, has_figures=True):
+    clean = " ".join(str(book_title or "Audiobook").split()).strip()
+    suffix = " — Full Audiobook + Synced Diagrams" if has_figures else " — Full Audiobook"
+    if len(clean) + len(suffix) > 140:
+        clean = clean[:140 - len(suffix) - 1].rsplit(" ", 1)[0] + "…"
+    return f"{clean}{suffix}"
+
+
 def load_ledger(root):
     data = read(ledger_path(root), {})
     return data if isinstance(data, dict) else {}
@@ -390,14 +420,14 @@ def ensure_playlist(access_token, title, privacy="public", description=""):
 def add_to_playlist(access_token, playlist_id, video_id):
     """Append a video to a playlist (skipping if the video is already present)."""
     if not playlist_id or not video_id:
-        return dict(ok=False, note="No playlist selected.")
+        return dict(ok=False, note="No playlist selected.", not_found=False)
     try:
         items = youtube_auth.api_json(
             "GET", "playlistItems", access_token,
             params={"part": "snippet", "playlistId": playlist_id, "videoId": video_id, "maxResults": 1},
         )
         if items.get("items"):
-            return dict(ok=True, note="Already in playlist.")
+            return dict(ok=True, note="Already in playlist.", not_found=False)
         youtube_auth.api_json(
             "POST", "playlistItems", access_token,
             params={"part": "snippet"},
@@ -409,9 +439,10 @@ def add_to_playlist(access_token, playlist_id, video_id):
             },
         )
         _record_quota(units=50)
-        return dict(ok=True, note="Added to playlist.")
+        return dict(ok=True, note="Added to playlist.", not_found=False)
     except Exception as exc:
-        return dict(ok=False, note=f"Playlist warning: {exc}")
+        not_found = getattr(exc, "http_status", 0) == 404 or getattr(exc, "yt_reason", "") == "playlistNotFound"
+        return dict(ok=False, note=f"Playlist warning: {exc}", not_found=not_found)
 
 
 def upload_captions(access_token, video_id, srt_path, language="en", name="English (AudiobookFromPDF)"):
@@ -551,25 +582,57 @@ def publish_edition(
         if not thumb_res["ok"]:
             warnings.append(thumb_res["note"])
 
-    # 6. Auto-Playlist Assignment
+    # 6. Book-Series Playlist Persistence (creates playlist on 1st video, reuses exact playlist_id for all later chapters!)
     playlist_info = None
     pl_mode = cfg.get("playlist_mode", "auto")
     if pl_mode == "existing" and cfg.get("playlist_id"):
         progress(91, 100, "Adding chapter to your selected playlist…")
         pl_add = add_to_playlist(token, cfg["playlist_id"], video_id)
-        playlist_info = dict(id=cfg["playlist_id"], title=cfg.get("playlist_title", ""), ok=pl_add["ok"], note=pl_add["note"])
+        if pl_add["ok"]:
+            save_series_playlist(root, cfg["playlist_id"], cfg.get("playlist_title") or "Selected Playlist")
+        playlist_info = dict(id=cfg["playlist_id"], title=cfg.get("playlist_title", ""), ok=pl_add["ok"], note=pl_add["note"], created=False)
         if not pl_add["ok"]:
             warnings.append(pl_add["note"])
     elif pl_mode == "auto":
-        pl_title = cfg.get("playlist_title") or package.get("playlist_title") or f"{package.get('book_title', 'Audiobook')} — Full Audiobook"
-        progress(91, 100, f"Adding chapter to playlist: {pl_title[:42]}…")
+        saved_series = load_series_playlist(root)
+        # Always use a book-level series title (never chapter-specific!) so every chapter belongs to one playlist
+        pl_title = (
+            (saved_series or {}).get("title")
+            or cfg.get("playlist_title")
+            or canonical_series_playlist_title(package.get("book_title", "Audiobook"), has_figures=True)
+        )
+        pl_desc = (
+            f"Complete chapter-by-chapter study audiobook series for {package.get('book_title', 'this book')} "
+            "with synced textbook diagrams, live captions, and auto-balanced study music."
+        )
+        if package.get("is_noncommercial"):
+            pl_desc += "\n\nShared free for non-commercial educational study under Creative Commons."
         try:
-            pl = ensure_playlist(token, pl_title, privacy="private" if up["privacy"] == "private" else "public")
-            if pl and pl.get("id"):
-                pl_add = add_to_playlist(token, pl["id"], video_id)
-                playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"])
-                if not pl_add["ok"]:
-                    warnings.append(pl_add["note"])
+            created_new = False
+            if saved_series and saved_series.get("id"):
+                progress(91, 100, f"Adding chapter to series playlist: {saved_series['title'][:42]}…")
+                pl_add = add_to_playlist(token, saved_series["id"], video_id)
+                if pl_add.get("not_found"):
+                    # Playlist was deleted on YouTube; recreate cleanly and update saved series link
+                    pl = ensure_playlist(token, pl_title, privacy="private" if up["privacy"] == "private" else "public", description=pl_desc)
+                    created_new = True
+                    if pl and pl.get("id"):
+                        save_series_playlist(root, pl["id"], pl["title"])
+                        pl_add = add_to_playlist(token, pl["id"], video_id)
+                        playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=True)
+                else:
+                    playlist_info = dict(id=saved_series["id"], title=saved_series["title"], ok=pl_add["ok"], note=pl_add["note"], created=False)
+            else:
+                progress(91, 100, f"Creating/linking series playlist: {pl_title[:42]}…")
+                before_ids = {p["id"] for p in youtube_auth.list_playlists(token)}
+                pl = ensure_playlist(token, pl_title, privacy="private" if up["privacy"] == "private" else "public", description=pl_desc)
+                if pl and pl.get("id"):
+                    created_new = pl["id"] not in before_ids
+                    save_series_playlist(root, pl["id"], pl["title"])
+                    pl_add = add_to_playlist(token, pl["id"], video_id)
+                    playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=created_new)
+            if playlist_info and not playlist_info.get("ok"):
+                warnings.append(playlist_info.get("note", "Could not add video to series playlist."))
         except Exception as exc:
             warnings.append(f"Playlist step warning: {exc}")
 

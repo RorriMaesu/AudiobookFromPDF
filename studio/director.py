@@ -692,7 +692,7 @@ def _run_youtube_meta_worker(job_file):
         "\"learning_points\" (array of 4-5 concise study takeaways under 110 chars each, grounded strictly in the provided bullets/sections), "
         "\"tags\" (array of 16-22 high-intent YouTube search tags without '#' symbols, 1-4 words each), "
         "\"hashtags\" (array of 4 clean #CamelCase hashtags), "
-        "\"playlist_title\" (clean series playlist title <= 90 chars for the whole book), "
+        "\"playlist_title\" (clean series playlist title <= 90 chars for the ENTIRE BOOK — NEVER include the individual chapter number or chapter name), "
         "\"thumbnail_hooks\" (array of 3 ultra-punchy 2-4 word ALL-CAPS or Title-Case thumbnail headlines), "
         "\"pinned_comment\" (friendly 2-sentence study question inviting students to test themselves with the companion study app if provided)."
     )
