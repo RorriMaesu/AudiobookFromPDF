@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -59,6 +60,30 @@ def defaults(prefs=None):
     return cfg
 
 
+def normalize_chapter_key(name):
+    """Normalize a chapter title or export stem (ignoring 001/013 track prefixes and edition IDs)."""
+    s = str(name or "").strip()
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1]
+    s = re.sub(r"\.mp4$", "", s, flags=re.I)
+    s = re.sub(r"\s*-\s*Preview$", "", s, flags=re.I)
+    s = re.sub(r"^\d{1,4}\s*[-_.]\s*", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+    return s
+
+
+def extract_chapter_number(name):
+    """Extract integer chapter number (e.g., 'Chapter 13 ...' -> 13) for ordered playlist placement."""
+    s = str(name or "")
+    m = re.search(r"(?i)\bchapter\s+(\d+)\b", s)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(?i)\bch\.?\s*(\d+)\b", s)
+    if m2:
+        return int(m2.group(1))
+    return None
+
+
 def ledger_path(root):
     return safe(Path(root) / "youtube_uploads.json")
 
@@ -101,13 +126,55 @@ def load_ledger(root):
 def save_ledger_entry(root, edition, stem, entry):
     data = load_ledger(root)
     key = f"{edition}/{stem}"
-    data[key] = dict(entry, updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    ch_key = normalize_chapter_key(entry.get("chapter_title") or stem)
+    ch_num = entry.get("chapter_number")
+    if ch_num is None:
+        ch_num = extract_chapter_number(entry.get("chapter_title") or stem)
+    enriched = dict(
+        entry,
+        chapter_key=ch_key,
+        chapter_title=entry.get("chapter_title") or re.sub(r"^\d{3}\s*-\s*", "", stem).strip(),
+        chapter_number=ch_num,
+        updated_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    data[key] = enriched
     write(ledger_path(root), data)
     return data[key]
 
 
 def existing_upload(root, edition, stem):
     return load_ledger(root).get(f"{edition}/{stem}")
+
+
+def find_uploaded_chapter(root, chapter_title_or_stem, edition=None):
+    """Find an already-published chapter across ANY edition or track number in this book."""
+    ledger = load_ledger(root)
+    if edition:
+        exact = ledger.get(f"{edition}/{chapter_title_or_stem}")
+        if exact and exact.get("video_id"):
+            return exact
+    target_key = normalize_chapter_key(chapter_title_or_stem)
+    if not target_key:
+        return None
+    for key, entry in ledger.items():
+        if not isinstance(entry, dict) or not entry.get("video_id"):
+            continue
+        entry_key = entry.get("chapter_key") or normalize_chapter_key(entry.get("chapter_title") or key)
+        if entry_key == target_key:
+            return entry
+    return None
+
+
+def published_chapters_map(root):
+    """Return {normalized_chapter_key: ledger_entry} for all chapters already uploaded for this book."""
+    out = {}
+    for key, entry in load_ledger(root).items():
+        if not isinstance(entry, dict) or not entry.get("video_id"):
+            continue
+        ck = entry.get("chapter_key") or normalize_chapter_key(entry.get("chapter_title") or key)
+        if ck:
+            out[ck] = entry
+    return out
 
 
 def quota_stats():
@@ -417,10 +484,20 @@ def ensure_playlist(access_token, title, privacy="public", description=""):
     }
 
 
-def add_to_playlist(access_token, playlist_id, video_id, retry_on_new=False):
-    """Append a video to a playlist (with propagation retry for brand-new playlists and duplicate guard)."""
+def add_to_playlist(access_token, playlist_id, video_id, retry_on_new=False, chapter_number=None, ledger=None):
+    """Append or chapter-order insert a video into a playlist (with propagation retry and duplicate guard)."""
     if not playlist_id or not video_id:
         return dict(ok=False, note="No playlist selected.", not_found=False)
+    # Build video_id -> chapter_number lookup from local ledger so we can sort chapters cleanly even if YouTube title omits "Chapter N"
+    vid_to_chap = {}
+    for k, e in (ledger or {}).items():
+        if isinstance(e, dict) and e.get("video_id"):
+            cn = e.get("chapter_number")
+            if cn is None:
+                cn = extract_chapter_number(e.get("chapter_title") or k)
+            if cn is not None:
+                vid_to_chap[e["video_id"]] = int(cn)
+
     attempts = 4 if retry_on_new else 1
     last_err = None
     last_not_found = False
@@ -428,24 +505,43 @@ def add_to_playlist(access_token, playlist_id, video_id, retry_on_new=False):
         if attempt > 0:
             time.sleep(2.5 * attempt)
         try:
-            items = youtube_auth.api_json(
+            items_resp = youtube_auth.api_json(
                 "GET", "playlistItems", access_token,
-                params={"part": "snippet", "playlistId": playlist_id, "videoId": video_id, "maxResults": 1},
+                params={"part": "snippet", "playlistId": playlist_id, "maxResults": 50},
             )
-            if items.get("items"):
-                return dict(ok=True, note="Already in playlist.", not_found=False)
+            existing_items = items_resp.get("items") or []
+            for it in existing_items:
+                rid = (it.get("snippet") or {}).get("resourceId", {}).get("videoId")
+                if rid == video_id:
+                    return dict(ok=True, note="Already in playlist.", not_found=False)
+
+            snippet_body = {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            }
+            # Compute sorted 0-based playlist position when chapter_number is known (e.g., Chapter 1 lands before Chapter 13!)
+            if chapter_number is not None and existing_items:
+                insert_pos = None
+                for idx, it in enumerate(existing_items):
+                    sn = it.get("snippet") or {}
+                    rid = sn.get("resourceId", {}).get("videoId", "")
+                    other_num = vid_to_chap.get(rid)
+                    if other_num is None:
+                        other_num = extract_chapter_number(sn.get("title", ""))
+                    if other_num is not None and int(chapter_number) < int(other_num):
+                        insert_pos = idx
+                        break
+                if insert_pos is not None:
+                    snippet_body["position"] = insert_pos
+
             youtube_auth.api_json(
                 "POST", "playlistItems", access_token,
                 params={"part": "snippet"},
-                body={
-                    "snippet": {
-                        "playlistId": playlist_id,
-                        "resourceId": {"kind": "youtube#video", "videoId": video_id},
-                    },
-                },
+                body={"snippet": snippet_body},
             )
             _record_quota(units=50)
-            return dict(ok=True, note="Added to playlist.", not_found=False)
+            pos_note = f" (placed at position #{snippet_body['position'] + 1})" if "position" in snippet_body else ""
+            return dict(ok=True, note=f"Added to playlist{pos_note}.", not_found=False)
         except Exception as exc:
             last_err = exc
             last_not_found = getattr(exc, "http_status", 0) == 404 or getattr(exc, "yt_reason", "") == "playlistNotFound"
@@ -518,45 +614,46 @@ def update_video_metadata(access_token, video_id, package, privacy=None):
     return dict(video_id=video_id, thumbnail=thumb_res)
 
 
-def publish_edition(
-    root, book, prefs, edition, package=None, publish_cfg=None,
-    progress=lambda d, t, m: None, cancelled=lambda: False,
-    allow_duplicate=False, schedule_slot=0,
+def _publish_single_chapter(
+    root, book, prefs, edition, mp4_path, package, cfg,
+    progress, cancelled, allow_duplicate, schedule_slot,
 ):
-    """Full automated QA-gated YouTube publishing pipeline for one rendered chapter video."""
-    cfg = dict(defaults(prefs))
-    if isinstance(publish_cfg, dict):
-        cfg.update(publish_cfg)
+    """Upload one rendered chapter MP4 + AI thumbnail + sorted series playlist + captions."""
+    stem = Path(mp4_path).stem
+    chapter_title = (package or {}).get("chapter_title") or re.sub(r"^\d{3}\s*-\s*", "", stem).strip()
+    chapter_num = extract_chapter_number(chapter_title)
 
+    # 1. Cross-edition duplicate-safe chapter check!
+    prev = find_uploaded_chapter(root, chapter_title, edition=edition)
+    if prev and prev.get("video_id") and not allow_duplicate:
+        progress(100, 100, f"Skipped (already on YouTube): {chapter_title} · {prev['watch_url']}")
+        return dict(prev, skipped_duplicate=True)
+
+    # 2. Ensure AI publish package exists for THIS specific chapter MP4
     if package is None:
-        progress(5, 100, "Preparing AI YouTube metadata & Vision-ranked thumbnails…")
+        progress(5, 100, f"Preparing AI YouTube metadata & Vision thumbnails for {chapter_title}…")
         package = youtube_ai.build_publish_package(
             root, book, prefs, edition,
             progress=lambda d, t, m: progress(5 + int(20 * d / max(1, t)), 100, m),
             cancelled=cancelled,
+            mp4_path=mp4_path,
         )
 
-    # 1. Pre-Upload QA Safety Gate
+    # 3. Pre-Upload QA Safety Gate
     if cfg.get("require_qa_pass", True) and package.get("qa_overall") == "FAIL":
         raise StudioError(
-            "Upload blocked by Automated QA Gate because QA-Report.txt reported a FAIL check. "
+            f"Upload blocked by Automated QA Gate for {chapter_title} because QA-Report.txt reported a FAIL check. "
             "Inspect the QA report and fix the issue before publishing."
         )
 
     mp4 = Path(package["mp4"])
     stem = mp4.stem
 
-    # 2. Duplicate-Safe Ledger Check
-    prev = existing_upload(root, edition, stem)
-    if prev and prev.get("video_id") and not allow_duplicate:
-        progress(100, 100, f"Already uploaded to YouTube ({prev['watch_url']}).")
-        return dict(prev, skipped_duplicate=True)
-
-    # 3. Valid OAuth Access Token
+    # 4. Valid OAuth Access Token
     progress(26, 100, "Verifying YouTube channel sign-in…")
     token = youtube_auth.get_valid_access_token()
 
-    # 4. Resumable Chunked Video Upload
+    # 5. Resumable Chunked Video Upload
     privacy = cfg.get("privacy", "private")
     publish_at = next_schedule_iso(cfg.get("drip_days", 1), cfg.get("drip_hour", 9), schedule_slot) if privacy == "scheduled" else None
     up = upload_video_resumable(
@@ -582,7 +679,7 @@ def publish_edition(
             "Click 'Open in YouTube Studio' to flip it Public in one click."
         )
 
-    # 5. Upload AI-Chosen Custom Thumbnail
+    # 6. Upload AI-Chosen Custom Thumbnail
     thumb_path = package.get("selected_thumbnail") or ""
     thumb_res = dict(ok=False, note="No thumbnail selected.")
     if thumb_path and Path(thumb_path).is_file():
@@ -591,12 +688,13 @@ def publish_edition(
         if not thumb_res["ok"]:
             warnings.append(thumb_res["note"])
 
-    # 6. Book-Series Playlist Persistence (creates playlist on 1st video, reuses exact playlist_id for all later chapters!)
+    # 7. Book-Series Playlist Persistence with automatic numerical chapter ordering!
     playlist_info = None
     pl_mode = cfg.get("playlist_mode", "auto")
+    ledger_now = load_ledger(root)
     if pl_mode == "existing" and cfg.get("playlist_id"):
         progress(91, 100, "Adding chapter to your selected playlist…")
-        pl_add = add_to_playlist(token, cfg["playlist_id"], video_id)
+        pl_add = add_to_playlist(token, cfg["playlist_id"], video_id, chapter_number=chapter_num, ledger=ledger_now)
         if pl_add["ok"]:
             save_series_playlist(root, cfg["playlist_id"], cfg.get("playlist_title") or "Selected Playlist")
         playlist_info = dict(id=cfg["playlist_id"], title=cfg.get("playlist_title", ""), ok=pl_add["ok"], note=pl_add["note"], created=False)
@@ -604,7 +702,6 @@ def publish_edition(
             warnings.append(pl_add["note"])
     elif pl_mode == "auto":
         saved_series = load_series_playlist(root)
-        # Always use a book-level series title (never chapter-specific!) so every chapter belongs to one playlist
         pl_title = (
             (saved_series or {}).get("title")
             or cfg.get("playlist_title")
@@ -620,14 +717,13 @@ def publish_edition(
             created_new = False
             if saved_series and saved_series.get("id"):
                 progress(91, 100, f"Adding chapter to series playlist: {saved_series['title'][:42]}…")
-                pl_add = add_to_playlist(token, saved_series["id"], video_id)
+                pl_add = add_to_playlist(token, saved_series["id"], video_id, chapter_number=chapter_num, ledger=ledger_now)
                 if pl_add.get("not_found"):
-                    # Playlist was deleted on YouTube; recreate cleanly and update saved series link
                     pl = ensure_playlist(token, pl_title, privacy="private" if up["privacy"] == "private" else "public", description=pl_desc)
                     created_new = True
                     if pl and pl.get("id"):
                         save_series_playlist(root, pl["id"], pl["title"])
-                        pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=True)
+                        pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=True, chapter_number=chapter_num, ledger=ledger_now)
                         playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=True)
                 else:
                     playlist_info = dict(id=saved_series["id"], title=saved_series["title"], ok=pl_add["ok"], note=pl_add["note"], created=False)
@@ -638,14 +734,14 @@ def publish_edition(
                 if pl and pl.get("id"):
                     created_new = pl["id"] not in before_ids
                     save_series_playlist(root, pl["id"], pl["title"])
-                    pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=created_new)
+                    pl_add = add_to_playlist(token, pl["id"], video_id, retry_on_new=created_new, chapter_number=chapter_num, ledger=ledger_now)
                     playlist_info = dict(id=pl["id"], title=pl["title"], ok=pl_add["ok"], note=pl_add["note"], created=created_new)
             if playlist_info and not playlist_info.get("ok"):
                 warnings.append(playlist_info.get("note", "Could not add video to series playlist."))
         except Exception as exc:
             warnings.append(f"Playlist step warning: {exc}")
 
-    # 7. Upload Synced English Closed Captions (.srt)
+    # 8. Upload Synced English Closed Captions (.srt)
     cap_res = dict(ok=False, note="Captions skipped.")
     if cfg.get("upload_captions", True) and package.get("srt") and Path(package["srt"]).is_file():
         progress(96, 100, "Uploading synced English closed captions (.srt)…")
@@ -657,7 +753,10 @@ def publish_edition(
         video_id=video_id,
         watch_url=up["watch_url"],
         studio_url=up["studio_url"],
+        playlist_url=(f"https://www.youtube.com/playlist?list={playlist_info['id']}" if playlist_info and playlist_info.get("id") else ""),
         title=package["title"],
+        chapter_title=chapter_title,
+        chapter_number=chapter_num,
         privacy=up["privacy"],
         publish_at=publish_at or "",
         audit_locked_private=up.get("audit_locked_private", False),
@@ -669,6 +768,65 @@ def publish_edition(
         skipped_duplicate=False,
     )
     save_ledger_entry(root, edition, stem, entry)
-    diagnostics.info(f"Published YouTube video {video_id} ({up['privacy']})")
-    progress(100, 100, f"Published to YouTube ({up['privacy']}) · {up['watch_url']}")
+    diagnostics.info(f"Published YouTube video {video_id} ({up['privacy']}) for {chapter_title}")
+    progress(100, 100, f"Published {chapter_title} ({up['privacy']}) · {up['watch_url']}")
     return entry
+
+
+def publish_edition(
+    root, book, prefs, edition, package=None, publish_cfg=None,
+    progress=lambda d, t, m: None, cancelled=lambda: False,
+    allow_duplicate=False, schedule_slot=0,
+):
+    """Full automated QA-gated YouTube publishing pipeline across ALL rendered chapters in an edition."""
+    cfg = dict(defaults(prefs))
+    if isinstance(publish_cfg, dict):
+        cfg.update(publish_cfg)
+
+    if package is not None and package.get("mp4"):
+        targets = [(Path(package["mp4"]), package)]
+    else:
+        mp4s = youtube_ai.list_export_mp4s(root, edition)
+        if not mp4s:
+            raise StudioError("No rendered YouTube MP4 found for this export yet. Create the YouTube video first.")
+        targets = [(m, None) for m in mp4s]
+
+    total_n = len(targets)
+    results = []
+    published_n = 0
+    skipped_n = 0
+    next_slot = int(schedule_slot)
+
+    for idx, (mp4_path, pkg_override) in enumerate(targets):
+        if cancelled():
+            raise StudioError("YouTube publishing stopped. Any completed chapter uploads are saved.")
+        prefix = f"[{idx + 1}/{total_n}] " if total_n > 1 else ""
+        def sub_prog(d, t, m, _idx=idx, _pre=prefix):
+            overall = int(((_idx + (d / max(1, t))) / total_n) * 100)
+            progress(overall, 100, f"{_pre}{m}")
+
+        res = _publish_single_chapter(
+            root=root, book=book, prefs=prefs, edition=edition,
+            mp4_path=mp4_path, package=pkg_override, cfg=cfg,
+            progress=sub_prog, cancelled=cancelled,
+            allow_duplicate=allow_duplicate, schedule_slot=next_slot,
+        )
+        results.append(res)
+        if res.get("skipped_duplicate"):
+            skipped_n += 1
+        else:
+            published_n += 1
+            next_slot += 1
+
+    # Keep full backwards-compatibility with single-chapter callers while returning batch stats!
+    primary = next((r for r in reversed(results) if not r.get("skipped_duplicate")), results[-1])
+    out = dict(primary)
+    out.update(
+        results=results,
+        published_count=published_n,
+        skipped_count=skipped_n,
+        total_chapters=total_n,
+    )
+    if total_n > 1:
+        progress(100, 100, f"Batch complete: {published_n} published, {skipped_n} already on YouTube (skipped).")
+    return out

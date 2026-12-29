@@ -2111,6 +2111,32 @@ class YouTubeVideoTests(unittest.TestCase):
             self.assertEqual(pub_ch14["playlist"]["id"], "PL_BOOK_1")
             self.assertFalse(pub_ch14["playlist"]["created"])
 
+            # Verify cross-edition chapter dedup + multi-chapter batch loop!
+            # Create a brand new edition "ed002" containing renumbered Chapter 13 (013 - ...) + new Chapter 1 (001 - ...)
+            exp2 = storage.directory(root / "exports" / "ed002")
+            mp4_ch1 = exp2 / "001 - Chapter 1 Introduction to the Human Body.mp4"
+            mp4_ch1.write_bytes(b"MP4DATA" * 40000)
+            (exp2 / "001 - Chapter 1 Introduction to the Human Body - QA-Report.json").write_text(
+                json.dumps({"overall": "PASS", "passed_count": 9, "total_checks": 9, "checks": []}), encoding="utf8"
+            )
+            mp4_ch13_renum = exp2 / "013 - Chapter 13 Nervous System.mp4"
+            mp4_ch13_renum.write_bytes(b"MP4DATA" * 40000)
+            (exp2 / "013 - Chapter 13 Nervous System - QA-Report.json").write_text(
+                json.dumps({"overall": "PASS", "passed_count": 9, "total_checks": 9, "checks": []}), encoding="utf8"
+            )
+            batch = youtube_publish.publish_edition(
+                root, book, prefs, "ed002", package=None,
+                publish_cfg={"privacy": "private", "playlist_mode": "auto", "upload_captions": False},
+            )
+            self.assertEqual(batch["total_chapters"], 2)
+            self.assertEqual(batch["published_count"], 1)   # Only Chapter 1 uploaded!
+            self.assertEqual(batch["skipped_count"], 1)     # Renumbered Chapter 13 automatically skipped!
+            self.assertEqual(youtube_publish.extract_chapter_number("001 - Chapter 1 Introduction"), 1)
+            self.assertEqual(
+                youtube_publish.normalize_chapter_key("013 - Chapter 13 Nervous System"),
+                youtube_publish.normalize_chapter_key("001 - Chapter 13 Nervous System"),
+            )
+
             # Verify metadata update works without re-uploading MP4
             upd = youtube_publish.update_video_metadata("ya29.fake", "YT_VID_999", pkg, privacy="unlisted")
             self.assertEqual(upd["video_id"], "YT_VID_999")

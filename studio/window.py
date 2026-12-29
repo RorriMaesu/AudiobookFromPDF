@@ -352,8 +352,10 @@ class Studio(QMainWindow):
         layout.addWidget(self.more)
         filter_layout.addWidget(label("Individual passage choices override these settings."))
         filter_layout.addWidget(button("Done", self.filters.accept, "Primary"))
+        self.pick_unpub = button("Unpublished", self.pick_unpublished)
+        self.pick_unpub.setToolTip("Select only chapters not yet published to YouTube.")
         layout.addLayout(line(label("Chapters", "Title"), None, button("All", lambda: self.pick(True)),
-                              button("Only this", lambda: self.pick(False))))
+                              self.pick_unpub, button("Only this", lambda: self.pick(False))))
         self.list = QListWidget()
         self.list.setAccessibleName("Select chapters for export")
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -461,10 +463,10 @@ class Studio(QMainWindow):
         chosen = set(self.prefs["chapters"])
         for i, c in enumerate(self.book["chapters"]):
             item = QListWidgetItem(c["title"])
-            item.setToolTip(f"{c['title']}   ·   starts on PDF page {c['rows'][0]['page']}")
             item.setCheckState(Qt.Checked if i in chosen else Qt.Unchecked)
             self.list.addItem(item)
         self.list.blockSignals(False)
+        self.refresh_chapter_badges()
         for field, k in ((self.first, "first"), (self.last, "last")):
             field.blockSignals(True)
             field.setRange(1, self.book["pages"])
@@ -801,6 +803,45 @@ class Studio(QMainWindow):
         if self.list.currentRow() not in selected and selected:
             self.list.setCurrentRow(selected[0])
 
+    def refresh_chapter_badges(self):
+        """Show live '✓ YT' badges on chapters already published to YouTube and show/hide Unpublished button."""
+        if not self.book or not self.root:
+            return
+        pub_map = youtube_publish.published_chapters_map(self.root)
+        self.list.blockSignals(True)
+        yt_count = 0
+        for i, c in enumerate(self.book["chapters"]):
+            if i >= self.list.count():
+                break
+            item = self.list.item(i)
+            base_tip = f"{c['title']}   ·   starts on PDF page {c['rows'][0]['page']}"
+            ck = youtube_publish.normalize_chapter_key(c["title"])
+            entry = pub_map.get(ck)
+            if entry:
+                yt_count += 1
+                item.setText(f"{c['title']}   ✓ YT")
+                item.setForeground(QColor("#087461"))
+                item.setToolTip(f"{base_tip}\nPublished on YouTube ({entry.get('privacy', 'public')}): {entry.get('watch_url', '')}")
+            else:
+                item.setText(c["title"])
+                item.setForeground(QColor("#314561"))
+                item.setToolTip(base_tip)
+        self.list.blockSignals(False)
+        self.pick_unpub.setVisible(yt_count > 0)
+
+    def pick_unpublished(self):
+        if not self.book or not self.root:
+            return
+        pub_map = youtube_publish.published_chapters_map(self.root)
+        self.list.blockSignals(True)
+        for i, c in enumerate(self.book["chapters"]):
+            if i >= self.list.count():
+                break
+            ck = youtube_publish.normalize_chapter_key(c["title"])
+            self.list.item(i).setCheckState(Qt.Unchecked if ck in pub_map else Qt.Checked)
+        self.list.blockSignals(False)
+        self.chapter_changed()
+
     def pick(self, all_chapters):
         self.list.blockSignals(True)
         for i in range(self.list.count()):
@@ -828,7 +869,10 @@ class Studio(QMainWindow):
                            meta, estimate, "at 150 words per minute")
         self.scope.setText(f"{metrics.get('panels',0)} web panels found   ·   {len(self.prefs['overrides'])} manual choices")
         self.create.setEnabled(bool(words and self.voice.currentData()))
-        self.create.setText("Create audiobook" if words else "Nothing selected")
+        if words:
+            self.update_video_ui()
+        else:
+            self.create.setText("Nothing selected")
         self.refresh_rows()
         self.save_timer.start(250)
 
@@ -1136,10 +1180,17 @@ class Studio(QMainWindow):
             win_thumb = (self.result.get("thumbnails") or {}).get("winner_name", "AI Pick")
             self.message(f"AI YouTube metadata & 4 thumbnails ready · Vision Pick: {win_thumb}.")
         elif job["action"] == "youtube_publish":
-            url = self.result.get("watch_url", "")
-            priv = self.result.get("privacy", "private")
-            dup = " (already published earlier)" if self.result.get("skipped_duplicate") else ""
-            self.message(f"Published to YouTube ({priv}){dup} · {url}")
+            self.refresh_chapter_badges()
+            pub_n = self.result.get("published_count", 1)
+            skip_n = self.result.get("skipped_count", 0)
+            tot_n = self.result.get("total_chapters", 1)
+            if tot_n > 1:
+                self.message(f"YouTube batch done: {pub_n} published, {skip_n} already on YouTube (skipped).")
+            else:
+                url = self.result.get("watch_url", "")
+                priv = self.result.get("privacy", "private")
+                dup = " (already published earlier)" if self.result.get("skipped_duplicate") else ""
+                self.message(f"Published to YouTube ({priv}){dup} · {url}")
         elif job["action"] == "verify":
             self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
                          f"{self.result['flagged']:,} recordings flagged. "

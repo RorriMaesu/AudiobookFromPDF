@@ -160,21 +160,37 @@ def _latest_director_bullets(book_title, chapter_title):
     return sections, bullets
 
 
-def _discover_export_artifacts(root, edition):
-    """Locate the finished MP4, SRT, YouTube.txt, QA-Report, extracted figures, and artworks for an edition."""
+def list_export_mp4s(root, edition):
+    """Return all non-preview rendered chapter MP4s in an edition folder (in track order)."""
     exp_dir = safe(Path(root) / "exports" / edition)
     mp4s = [p for p in sorted(exp_dir.glob("*.mp4")) if not p.stem.endswith(" - Preview")]
     if not mp4s:
         mp4s = sorted(exp_dir.glob("*.mp4"))
-    if not mp4s:
-        raise storage.StudioError("No rendered YouTube MP4 found for this export yet. Create the YouTube video first.")
-    mp4 = mp4s[0]
+    return mp4s
+
+
+def _discover_export_artifacts(root, edition, mp4_path=None):
+    """Locate the finished MP4, SRT, YouTube.txt, QA-Report, extracted figures, and artworks for one chapter track."""
+    exp_dir = safe(Path(root) / "exports" / edition)
+    if mp4_path:
+        mp4 = Path(mp4_path)
+    else:
+        mp4s = list_export_mp4s(root, edition)
+        if not mp4s:
+            raise storage.StudioError("No rendered YouTube MP4 found for this export yet. Create the YouTube video first.")
+        mp4 = mp4s[0]
+    if not mp4.is_file():
+        raise storage.StudioError(f"Rendered MP4 file not found: {mp4.name}")
     stem = mp4.stem
     yt_txt = exp_dir / f"{stem} - YouTube.txt"
     qa_json = exp_dir / f"{stem} - QA-Report.json"
     qa_txt = exp_dir / f"{stem} - QA-Report.txt"
-    srt_files = sorted(exp_dir.glob("*.srt"))
-    srt_path = srt_files[0] if srt_files else None
+    # Match the exact track's .srt (never another chapter's captions!)
+    exact_srt = exp_dir / f"{stem}.srt"
+    if not exact_srt.is_file():
+        clean_stem = stem[:-10] if stem.endswith(" - Preview") else stem
+        exact_srt = exp_dir / f"{clean_stem}.srt"
+    srt_path = exact_srt if exact_srt.is_file() else None
 
     # 1. Prefer Video-Assets.json written by video.py when present
     assets_file = exp_dir / f"{stem} - Video-Assets.json"
@@ -192,10 +208,12 @@ def _discover_export_artifacts(root, edition):
             recent.sort(key=lambda p: p.stat().st_mtime)
             artworks = [str(a) for a in recent]
 
+    track_m = re.match(r"^(\d{3})\s*-\s*", stem)
+    track_tag = track_m.group(1) if track_m else "001"
     figures = {}
     if assets_manifest.get("sample_figure") and Path(assets_manifest["sample_figure"]).is_file():
         figures["1"] = dict(image=assets_manifest["sample_figure"], title=assets_manifest.get("sample_figure_title", "Synced Diagram"))
-    for fig_dir in (exp_dir / "video_figures", storage.DATA / "temp" / f"video_{edition}" / "figs_001"):
+    for fig_dir in (exp_dir / "video_figures", storage.DATA / "temp" / f"video_{edition}" / f"figs_{track_tag}"):
         if fig_dir.is_dir():
             for fp in sorted(fig_dir.glob("fig_*.png")):
                 m = re.match(r"fig_(.+)", fp.stem)
@@ -214,11 +232,11 @@ def _discover_export_artifacts(root, edition):
 
 def build_publish_package(
     root, book, prefs, edition, progress=lambda d, t, m: None, cancelled=lambda: False,
-    regenerate_thumbnails=True,
+    regenerate_thumbnails=True, mp4_path=None,
 ):
     """Generate the complete AI YouTube publishing package (Titles, Description, Tags, Playlist, & 4 Vision-Ranked Thumbnails)."""
     cfg = video.defaults(prefs)
-    artifacts = _discover_export_artifacts(root, edition)
+    artifacts = _discover_export_artifacts(root, edition, mp4_path=mp4_path)
     exp_dir = artifacts["exp_dir"]
     stem = artifacts["stem"]
 
