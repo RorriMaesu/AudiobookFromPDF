@@ -321,6 +321,7 @@ def generate_and_rank_thumbnails(
     thumbnail_hooks=None, use_vlm=True, progress=lambda d, t, m: None, cancelled=lambda: False,
 ):
     """Generate 4 distinct 1280x720 YouTube thumbnail candidates and pick the #1 winner via Vision AI."""
+    video._ensure_qt()
     pal = _palette(theme)
     cand_dir = directory(Path(out_dir) / "thumbnails")
     arts = [Path(a) for a in (artworks or []) if a and Path(a).is_file()]

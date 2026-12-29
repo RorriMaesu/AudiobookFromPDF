@@ -412,6 +412,8 @@ def _ensure_under_2mb_jpeg(thumb_path):
         return raw, "image/jpeg"
     if p.suffix.lower() == ".png" and len(raw) <= 1_980_000:
         return raw, "image/png"
+    import video
+    video._ensure_qt()
     from PySide6.QtGui import QImage
     img = QImage(str(p))
     tmp = safe(directory(storage.DATA / "temp") / f"thumb_upload_{os.getpid()}.jpg")
