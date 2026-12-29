@@ -1331,6 +1331,7 @@ class Studio(QMainWindow):
         item = self._queue.pop(0)
         self._queue_current = item
         ch_idx = item["chapter_index"]
+        diagnostics.info(f"Queue advancing to ch[{ch_idx}] {item['title']} (action={item['start_action']}, remaining={len(self._queue)})")
         if 0 <= ch_idx < self.list.count():
             self.list.setCurrentRow(ch_idx)
         ch_prefs = dict(self.prefs, chapters=[ch_idx])
@@ -1381,7 +1382,9 @@ class Studio(QMainWindow):
             bits.append(f"{fail_n} needed review ({first_fail})")
         head = "Queue stopped" if stopped else "Chapter queue complete"
         tail = " Completed chapters are saved — click Queue all anytime to resume." if (stopped or quota_hit or fail_n) else ""
-        self.message(f"{head}: {' · '.join(bits)}.{tail}", error=bool(fail_n and not stopped and not done_n))
+        summary = f"{head}: {' · '.join(bits)}.{tail}"
+        diagnostics.info(f"Queue finished: {summary}")
+        self.message(summary, error=bool(fail_n and not stopped and not done_n))
 
     def export(self):
         if self.apply_text.isEnabled():

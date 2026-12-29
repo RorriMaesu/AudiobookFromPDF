@@ -63,10 +63,44 @@ def main():
         window.close()
         return 0
     window.show()
-    if len(sys.argv) > 1:
-        window.open_pdf(Path(sys.argv[1]))
+    args = sys.argv[1:]
+    book_key = None
+    auto_queue_spec = None
+    pdf_arg = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--book" and i + 1 < len(args):
+            book_key = args[i + 1]
+            i += 2
+        elif args[i] == "--auto-queue" and i + 1 < len(args):
+            auto_queue_spec = args[i + 1]
+            i += 2
+        elif not args[i].startswith("--") and pdf_arg is None:
+            pdf_arg = Path(args[i])
+            i += 1
+        else:
+            i += 1
+
+    from PySide6.QtCore import QTimer
+    if book_key:
+        window.loaded(book_key)
+        if auto_queue_spec:
+            def _kick_queue():
+                import queue_engine, youtube_auth
+                ch_indices = None
+                if auto_queue_spec.lower() != "all":
+                    ch_indices = [int(x.strip()) for x in auto_queue_spec.split(",") if x.strip().isdigit()]
+                plan = queue_engine.build_chapter_queue(
+                    window.root, window.book, window.prefs,
+                    yt_connected=bool(youtube_auth.connected_channel()),
+                    chapter_indices=ch_indices, skip_completed=True,
+                )
+                diagnostics.info(f"Auto-queue launch: spec={auto_queue_spec} goal={plan['goal']} to_run={plan['to_run_count']} skipped={plan['skipped_count']}")
+                window.start_chapter_queue(plan, keep_rendering_on_quota=True)
+            QTimer.singleShot(450, _kick_queue)
+    elif pdf_arg is not None:
+        window.open_pdf(pdf_arg)
     else:
-        from PySide6.QtCore import QTimer
         QTimer.singleShot(350, window.maybe_show_tutorial)
     return app.exec()
 
