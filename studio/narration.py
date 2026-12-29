@@ -44,6 +44,11 @@ MAJOR_SECTION = re.compile(r"^\d+\.\d+\s+[A-Z]")
 UNITS = {
     "bpm": "beat per minute", "mV": "millivolt", "ms": "millisecond",
     "mL": "milliliter", "L": "liter", "cm": "centimeter", "mm": "millimeter",
+    "m2": "square meter", "m²": "square meter",
+    "cm2": "square centimeter", "cm²": "square centimeter",
+    "mm2": "square millimeter", "mm²": "square millimeter",
+    "m3": "cubic meter", "m³": "cubic meter",
+    "cm3": "cubic centimeter", "cm³": "cubic centimeter",
     "kg": "kilogram", "lb": "pound", "mg": "milligram", "µg": "microgram", "μg": "microgram",
     "mL/min": "milliliter per minute", "L/min": "liter per minute",
     "mmHg": "millimeter of mercury", "Hz": "hertz", "%": "percent",
@@ -51,7 +56,7 @@ UNITS = {
 NUMBER = r"\d+(?:\.\d+)?"
 MEASURE = re.compile(
     rf"(?<![\w.])([−–+\-]?{NUMBER})(?:\s*([–-])\s*([−+\-]?{NUMBER}))?"
-    r"(\s*|-)(mL/\s*min|L/\s*min|mm\s*Hg|bpm|mV|ms|mL|L|cm|mm|kg|lb|mg|[μµ]g|Hz|%)(?![\w/])")
+    r"(\s*|-)(mL/\s*min|L/\s*min|mm\s*Hg|bpm|mV|ms|mL|L|cm[23²³]|mm[2²]|m[23²³]|cm|mm|kg|lb|mg|[μµ]g|Hz|%)(?![\w/])")
 EQUATION = re.compile(r"\b([A-Z]{2,4})\s*=\s*([A-Z]{2,4})\s*([×–−-])\s*([A-Z]{2,4})\b")
 ION = re.compile(r"(?<!\w)(Ca2\+|Na\+|K\+|Cl−|Cl-)(?!\w)")
 ION_NAMES = {"Ca2+": "calcium two plus", "Na+": "sodium plus", "K+": "potassium plus",
@@ -81,8 +86,11 @@ def measure(match):
     unit = UNITS[raw.replace(" ", "")]
     if (separator != "-" and (dash or not re.fullmatch(r"[−–+\-]?1(?:\.0+)?", left))
             and unit not in ("hertz", "percent")):
-        noun, sep, suffix = unit.partition(" ")
-        unit = noun + "s" + sep + suffix
+        if unit.startswith(("square ", "cubic ")):
+            unit = unit + "s"
+        else:
+            noun, sep, suffix = unit.partition(" ")
+            unit = noun + "s" + sep + suffix
     return signed(left) + (" to " + signed(right) if dash else "") + " " + unit
 
 

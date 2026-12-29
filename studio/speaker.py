@@ -137,7 +137,8 @@ class QwenSpeech:
         import torch
         import numpy as np
         import soundfile as sf
-        budget = max(200, min(1100, 100 + len(text) * 3))
+        import narration_qa
+        budget = narration_qa.token_budget(text, voice="qwen:Mira")
 
         def generate():
             torch.manual_seed(seed)

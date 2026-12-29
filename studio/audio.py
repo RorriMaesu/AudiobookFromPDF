@@ -1,4 +1,5 @@
 """One voice per job. Reuse complete WAVs by exact input, never by chapter index."""
+import gc
 import hashlib
 import json
 import os
@@ -9,9 +10,11 @@ import subprocess
 from time import perf_counter
 import wave
 
+import check_audio
 import mixing
 import music
 from narration import compile_chapter
+import narration_qa
 from pacing import margins, pcm_stream, timeline
 from policy import selection, parts, speech
 from storage import StudioError, capacity, directory, read, safe, write
@@ -363,6 +366,285 @@ def _prepare_ai_table_summaries(root, book, prefs, only, progress, cancelled, se
                     r["ai_summary"] = True
 
 
+def _whisper_gpu_model_path():
+    """Return local Whisper small.en path if in-process GPU Whisper is ready, else None."""
+    setup = check_audio.runtime()
+    if not setup:
+        return None
+    try:
+        import torch
+        import whisper  # noqa: F401
+        if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 3 * 2**30:
+            return None
+    except Exception:
+        return None
+    return setup[1]
+
+
+def _synthesize_verified_take(engine, text, target_wav, base_seed, voice, page,
+                              checkpoint, retry_offset=0, prefer_split=False):
+    """Synthesize one take with Layer 1 Acoustic QA and up to 3 self-healing attempts (salted seeds + split)."""
+    target_wav = Path(target_wav)
+    best_tmp = None
+    best_qa = None
+    best_stats = None
+    total_elapsed = 0.0
+    retries_used = 0
+    last_err = None
+
+    sub_parts = narration_qa.split_for_retry(text)
+    can_split = len(sub_parts) >= 2
+    strategies = (
+        ("split", "seed_a", "seed_b") if (prefer_split and can_split)
+        else ("seed_0", "seed_a", "split" if can_split else "seed_b")
+    )
+    seed_salts = {
+        "seed_0": (base_seed + retry_offset * 7919) & 0x7FFFFFFF,
+        "seed_a": (base_seed ^ 0x4E3779B9 ^ (retry_offset * 104729)) & 0x7FFFFFFF,
+        "seed_b": (base_seed ^ 0x217CC1B7 ^ (retry_offset * 224737)) & 0x7FFFFFFF,
+    }
+
+    temp_files = []
+    try:
+        for attempt_idx, mode in enumerate(strategies):
+            checkpoint()
+            cand = safe(target_wav.with_suffix(f".try{attempt_idx}.wav"))
+            temp_files.append(cand)
+            t0 = perf_counter()
+            try:
+                if mode == "split":
+                    part_wavs = []
+                    for p_idx, sub_txt in enumerate(sub_parts):
+                        checkpoint()
+                        sub_p = safe(target_wav.with_suffix(f".try{attempt_idx}.p{p_idx}.wav"))
+                        temp_files.append(sub_p)
+                        sub_seed = (seed_salts["seed_a"] + (p_idx + 1) * 31337) & 0x7FFFFFFF
+                        engine.speak(sub_txt, sub_p, sub_seed)
+                        if not inspect_wav(sub_p):
+                            raise StudioError("Sub-passage produced invalid WAV.")
+                        part_wavs.append(sub_p)
+                    narration_qa.concat_wavs(part_wavs, cand)
+                else:
+                    engine.speak(text, cand, seed_salts[mode])
+            except StudioError as exc:
+                last_err = exc
+                retries_used += 1
+                continue
+            finally:
+                total_elapsed += perf_counter() - t0
+
+            stats = inspect_wav(cand)
+            if not stats:
+                last_err = StudioError(f"The voice produced invalid audio on page {page}. Retry this passage.")
+                retries_used += 1
+                continue
+
+            qa = narration_qa.inspect_take_audio(cand, text, voice=voice)
+            if qa["ok"]:
+                os.replace(cand, target_wav)
+                return stats, qa, total_elapsed, retries_used, mode
+
+            retries_used += 1
+            # Keep the strictly best fallback candidate (fewest issues, then duration ratio closest to 1.0)
+            score = (len(qa["issues"]), abs(qa["ratio"] - 1.0))
+            best_score = (len(best_qa["issues"]), abs(best_qa["ratio"] - 1.0)) if best_qa else (999, 999.0)
+            if score < best_score:
+                best_tmp, best_qa, best_stats = cand, qa, stats
+
+        if best_tmp and best_stats:
+            os.replace(best_tmp, target_wav)
+            return best_stats, best_qa, total_elapsed, retries_used, "best_fallback"
+        if last_err:
+            raise last_err
+        raise StudioError(f"The voice produced invalid audio on page {page}. Retry this passage.")
+    finally:
+        for tf in temp_files:
+            if tf.exists():
+                tf.unlink(missing_ok=True)
+
+
+def _release_engine(engine, session):
+    """Unload any resident GPU TTS model so Whisper ASR or ACE-Step never collides on VRAM."""
+    if session is not None and hasattr(session, "release"):
+        session.release()
+    if engine is not None:
+        del engine
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+    return None
+
+
+def _run_chapter_whisper_qa_and_heal(
+    root, queue, paths, records, voice, identity, prefs, session,
+    progress, checkpoint, cancelled, acoustic_retried=0,
+):
+    """Layer 2: Audit all chapter takes with local Whisper GPU and automatically re-record any failed takes."""
+    qa_enabled = bool(prefs.get("narration_qa", True))
+    takes_dir = directory(root / "takes")
+    healed_details = []
+    whisper_model = _whisper_gpu_model_path() if (qa_enabled and voice.startswith("qwen:")) else None
+
+    if not whisper_model:
+        # Fast Layer 1 summary when Whisper GPU isn't active in this process
+        remaining = []
+        for idx, ((code, text, pages, ids, after), wav_p) in enumerate(zip(queue, paths)):
+            res = narration_qa.inspect_take_audio(wav_p, text, voice=voice)
+            if not res["ok"]:
+                remaining.append(dict(
+                    index=idx, code=code, pages=list(pages or []),
+                    expected=text[:160], duration=res["duration"],
+                    expected_duration=res["expected"], issues=res["issues"],
+                ))
+        return dict(
+            mode="acoustic_only",
+            overall="FAIL" if remaining else "PASS",
+            total_takes=len(queue),
+            whisper_audited=0,
+            acoustic_retried=acoustic_retried,
+            whisper_healed=0,
+            failed_count=len(remaining),
+            healed_details=[],
+            remaining_issues=remaining,
+        )
+
+    takes_info = [
+        dict(index=idx, code=code, path=str(wav_p), text=text, pages=list(pages or []))
+        for idx, ((code, text, pages, ids, after), wav_p) in enumerate(zip(queue, paths))
+    ]
+    audit = narration_qa.audit_takes_whisper(
+        root, takes_info, whisper_model, voice=voice, progress=progress, cancelled=cancelled,
+    )
+    failed = list(audit["issues"])
+    healed_count = 0
+
+    if failed:
+        # Cap automatic heal batch to 20 takes per chapter so a corrupted model never loops endlessly
+        to_heal = failed[:20]
+        progress(0, len(to_heal), f"Whisper QA flagged {len(failed)} passage(s) — auto-healing with Mira…")
+        heal_engine = None
+        recheck_infos = []
+        staged_heals = {}
+        try:
+            if session is not None:
+                heal_engine = session.acquire(voice, identity, prefs.get("gpu_graphs", True))
+            else:
+                heal_engine = speaker.load(voice, accelerate=prefs.get("gpu_graphs", True))
+
+            for h_i, item in enumerate(to_heal):
+                checkpoint()
+                idx = item["index"]
+                code, text, pages, ids, after = queue[idx]
+                pg = (pages or ["?"])[0]
+                rsn = "; ".join(iss.get("code", "glitch") for iss in item.get("issues", []))
+                progress(h_i, len(to_heal), f"Auto-healing passage {h_i + 1}/{len(to_heal)} (p.{pg}: {rsn})…")
+                cand_wav = safe(takes_dir / f"{code}.heal.wav")
+                try:
+                    stats, qa1, _, _, mode_used = _synthesize_verified_take(
+                        heal_engine, text, cand_wav, int(code[:8], 16), voice, pg,
+                        checkpoint, retry_offset=7, prefer_split=True,
+                    )
+                    staged_heals[idx] = (cand_wav, stats, rsn, mode_used)
+                    recheck_infos.append(dict(
+                        index=idx, code=code, path=str(cand_wav), text=text, pages=list(pages or []),
+                    ))
+                except Exception as exc:
+                    if cand_wav.exists():
+                        cand_wav.unlink(missing_ok=True)
+                    healed_details.append(dict(
+                        index=idx, page=pg, reason=rsn, outcome=f"heal synthesis error: {exc}",
+                    ))
+        finally:
+            heal_engine = _release_engine(heal_engine, session)
+
+        if recheck_infos:
+            progress(0, len(recheck_infos), f"Re-verifying {len(recheck_infos)} healed passage(s) with Whisper…")
+            re_audit = narration_qa.audit_takes_whisper(
+                root, recheck_infos, whisper_model, voice=voice, progress=progress, cancelled=cancelled,
+            )
+            re_by_idx = {e["index"]: e for e in re_audit["entries"]}
+            orig_by_idx = {e["index"]: e for e in failed}
+            still_failed = {e["index"]: e for e in failed}
+
+            for idx, (cand_wav, stats, rsn, mode_used) in staged_heals.items():
+                orig_e = orig_by_idx[idx]
+                new_e = re_by_idx.get(idx)
+                pg = (orig_e.get("pages") or ["?"])[0]
+                improved = new_e is not None and (
+                    new_e["ok"]
+                    or len(new_e["issues"]) < len(orig_e["issues"])
+                    or (len(new_e["issues"]) == len(orig_e["issues"])
+                        and new_e["untranscribed_tail_s"] < orig_e["untranscribed_tail_s"] - 1.0)
+                )
+                if improved:
+                    dst = paths[idx]
+                    os.replace(cand_wav, dst)
+                    count, current_rate, head, tail = stats
+                    records[idx]["count"] = count
+                    records[idx]["head"] = head
+                    records[idx]["tail"] = tail
+                    healed_count += 1
+                    if new_e["ok"]:
+                        still_failed.pop(idx, None)
+                        healed_details.append(dict(
+                            index=idx, page=pg, reason=rsn, outcome=f"PASS ({mode_used})",
+                        ))
+                    else:
+                        still_failed[idx] = new_e
+                        healed_details.append(dict(
+                            index=idx, page=pg, reason=rsn, outcome=f"improved ({mode_used})",
+                        ))
+                else:
+                    if cand_wav.exists():
+                        cand_wav.unlink(missing_ok=True)
+                    healed_details.append(dict(
+                        index=idx, page=pg, reason=rsn, outcome="kept original (retry did not improve)",
+                    ))
+            failed = list(still_failed.values())
+
+    return dict(
+        mode=audit["mode"],
+        model=audit.get("model", ""),
+        overall="FAIL" if failed else "PASS",
+        total_takes=len(queue),
+        whisper_audited=audit["audited"],
+        whisper_cached=audit["cached"],
+        acoustic_retried=acoustic_retried,
+        whisper_healed=healed_count,
+        failed_count=len(failed),
+        healed_details=healed_details,
+        remaining_issues=failed,
+    )
+
+
+def _merge_chapter_qa_reports(reports):
+    """Aggregate per-chapter narration QA dicts into one export-level summary."""
+    if not reports:
+        return dict(mode="acoustic_only", overall="PASS", total_takes=0,
+                    whisper_audited=0, acoustic_retried=0, whisper_healed=0,
+                    failed_count=0, healed_details=[], remaining_issues=[])
+    modes = [r.get("mode", "acoustic_only") for r in reports]
+    mode = next((m for m in modes if m.startswith("whisper")), modes[0])
+    remaining = [iss for r in reports for iss in (r.get("remaining_issues") or [])]
+    healed = [h for r in reports for h in (r.get("healed_details") or [])]
+    return dict(
+        mode=mode,
+        overall="FAIL" if remaining else "PASS",
+        total_takes=sum(int(r.get("total_takes", 0)) for r in reports),
+        whisper_audited=sum(int(r.get("whisper_audited", 0)) for r in reports),
+        whisper_cached=sum(int(r.get("whisper_cached", 0)) for r in reports),
+        acoustic_retried=sum(int(r.get("acoustic_retried", 0)) for r in reports),
+        whisper_healed=sum(int(r.get("whisper_healed", 0)) for r in reports),
+        failed_count=len(remaining),
+        healed_details=healed,
+        remaining_issues=remaining,
+    )
+
+
 def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: False,
            session=None, trial=None, mix_music=False):
     def checkpoint():
@@ -442,6 +724,8 @@ def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: Fals
                        audio_seconds=audio_seconds, render_seconds=render_seconds, warm_start=warm_start)
         if music_summary:
             payload["music"] = music_summary
+        if chapter_qa_reports:
+            payload["narration_qa"] = _merge_chapter_qa_reports(chapter_qa_reports)
         if copied_to:
             payload["copied_to"] = str(copied_to)
         return payload
@@ -454,13 +738,22 @@ def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: Fals
             voice=voice, settings=prefs, work=workload, edition_key=plan,
             music=music_summary,
         ))
+    narration_qa_enabled = bool(prefs.get("narration_qa", True))
+    chapter_qa_reports = []
     for number, (i, title, queue) in enumerate(workload, 1):
         paths, records = [], []
+        ch_acoustic_retried = 0
         for code, text, pages, ids, after in queue:
             page = pages[0]
             checkpoint()
             path = safe(takes / (code + ".wav"))
             stats = inspect_wav(path) if path.exists() else None
+            # Reject previously cached takes that fail Layer 1 Acoustic QA (e.g. legacy 70s gargles!)
+            if stats and narration_qa_enabled and voice.startswith("qwen:"):
+                cached_qa = narration_qa.inspect_take_audio(path, text, voice=voice)
+                if not cached_qa["ok"]:
+                    stats = None
+                    ch_acoustic_retried += 1
             if not stats:
                 capacity(takes)
                 if not engine:
@@ -474,12 +767,18 @@ def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: Fals
                 label = "Trying pronunciation" if trial is not None else f"Recording page {page}"
                 progress(processed, size, f"{label}  ·  {processed + 1:,} of {size:,}  ·  {performance()}")
                 tmp = safe(path.with_suffix(".part.wav"))
-                start = perf_counter()
-                engine.speak(text, tmp, int(code[:8], 16))
-                elapsed = perf_counter() - start
-                stats = inspect_wav(tmp)
-                if not stats:
-                    raise StudioError(f"The voice produced invalid audio on page {page}. Retry this passage.")
+                if narration_qa_enabled and voice.startswith("qwen:"):
+                    stats, _, elapsed, retries_used, _ = _synthesize_verified_take(
+                        engine, text, tmp, int(code[:8], 16), voice, page, checkpoint,
+                    )
+                    ch_acoustic_retried += retries_used
+                else:
+                    start = perf_counter()
+                    engine.speak(text, tmp, int(code[:8], 16))
+                    elapsed = perf_counter() - start
+                    stats = inspect_wav(tmp)
+                    if not stats:
+                        raise StudioError(f"The voice produced invalid audio on page {page}. Retry this passage.")
                 audio_seconds += stats[0] / stats[1]
                 render_seconds += elapsed
                 os.replace(tmp, path)
@@ -495,6 +794,19 @@ def render(root, book, prefs, voice, progress, only=None, cancelled=lambda: Fals
             if processed % 15 == 0:
                 progress(processed, size, f"Preparing audio  ·  {processed:,} of {size:,}")
         checkpoint()
+
+        # Layer 2: Automatic Whisper GPU audit + self-healing pass BEFORE mixing music & encoding!
+        if only is None and narration_qa_enabled:
+            if voice.startswith("qwen:") and _whisper_gpu_model_path() is not None:
+                engine = _release_engine(engine, session)
+            ch_qa = _run_chapter_whisper_qa_and_heal(
+                root, queue, paths, records, voice, identity, prefs, session,
+                progress, checkpoint, cancelled, acoustic_retried=ch_acoustic_retried,
+            )
+            ch_qa["chapter"] = title
+            chapter_qa_reports.append(ch_qa)
+            narration_qa.write_narration_qa_report(folder, _merge_chapter_qa_reports(chapter_qa_reports))
+
         samples, timings = timeline(records, rate, pace)
         chunks = pcm_stream(paths, timings, checkpoint)
         if only is not None:

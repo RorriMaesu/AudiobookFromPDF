@@ -2191,6 +2191,7 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
                 out_mp4, thumb_path, yt_txt, slides, figures, art_qa, marks, rate,
                 target_dur, cfg, license_info=license_info, retried_art_count=retried_art_count,
                 queue=queue, chapter=chapter, preview=bool(preview_seconds),
+                root=root, folder=folder,
             )
             qa_txt_path, _ = director.write_qa_report(folder, f"{stem}{suffix}", qa_summary)
 

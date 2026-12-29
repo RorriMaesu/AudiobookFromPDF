@@ -529,8 +529,8 @@ def inspect_artworks_qa(art_entries, theme="dark", use_vlm=True, progress=lambda
 
 def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_qa, marks, rate,
                        expected_duration, cfg, license_info=None, retried_art_count=0,
-                       queue=None, chapter=None, preview=False):
-    """Comprehensive 13-point automated post-export QA check covering Video, Visual Coverage, Tables, Audio, Chapters, & Attribution."""
+                       queue=None, chapter=None, preview=False, root=None, folder=None):
+    """Comprehensive 14-point automated post-export QA check covering Video, Spoken Narration, Visual Coverage, Tables, Audio, Chapters, & Attribution."""
     import mixing
     from imageio_ffmpeg import get_ffmpeg_exe
 
@@ -690,6 +690,43 @@ def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_q
             record_check("YouTube Chapters", "WARN", f"{len(marks)} chapters ({len(short_gaps)} shorter than YouTube's 10s minimum).")
         else:
             record_check("YouTube Chapters", "PASS", f"{len(marks)} chapters starting at 0:00 (all >= 10s apart).")
+
+    # 5c. Spoken Narration Integrity QA (Hard FAIL Gate — blocks gargling/glitched audio from YouTube!)
+    if folder is not None:
+        import narration_qa as _nqa
+        nqa_path = Path(folder) / "Narration-QA.json"
+        nqa_data = read(nqa_path, {}) if nqa_path.is_file() else None
+        if not nqa_data and root is not None and (Path(folder) / "plan.json").is_file():
+            try:
+                nqa_data = _nqa.audit_export_acoustic(root, folder)
+            except Exception:
+                nqa_data = None
+        if isinstance(nqa_data, dict) and nqa_data.get("total_takes"):
+            tot_t = int(nqa_data.get("total_takes", 0))
+            fail_n = int(nqa_data.get("failed_count", 0))
+            w_aud = int(nqa_data.get("whisper_audited", 0))
+            retried = int(nqa_data.get("acoustic_retried", 0)) + int(nqa_data.get("whisper_healed", 0))
+            if fail_n > 0:
+                first_bad = (nqa_data.get("remaining_issues") or [{}])[0]
+                first_rsn = "; ".join(
+                    i.get("detail", i.get("code", "glitch")) for i in (first_bad.get("issues") or [])
+                )[:140]
+                record_check(
+                    "Spoken Narration QA", "FAIL",
+                    f"{fail_n}/{tot_t} spoken take(s) failed narration QA ({first_rsn or 'glitched audio'}) — re-render before uploading!",
+                )
+            elif w_aud > 0:
+                heal_note = f" · {retried} auto-healed" if retried else ""
+                record_check(
+                    "Spoken Narration QA", "PASS",
+                    f"All {tot_t} takes verified ({w_aud} Whisper ASR + acoustic{heal_note} · 0 glitches).",
+                )
+            else:
+                heal_note = f" · {retried} auto-retried" if retried else ""
+                record_check(
+                    "Spoken Narration QA", "PASS",
+                    f"All {tot_t} takes passed acoustic guard{heal_note} · 0 glitches.",
+                )
 
     # 6. Attribution & Companion Link Verification
     yt_txt = Path(yt_txt_path).read_text("utf8") if Path(yt_txt_path).is_file() else ""

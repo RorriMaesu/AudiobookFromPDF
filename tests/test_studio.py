@@ -2755,6 +2755,177 @@ class YouTubeVideoTests(unittest.TestCase):
         self.assertEqual(len(seen_urls), 1)
         self.assertIn("youtube/v3/videos", seen_urls[0][1])
 
+    def test_narration_qa_gargle_guard_auto_retry_whisper_heal_and_gate(self):
+        import json
+        import wave
+        import numpy as np
+        import audio
+        import director
+        from narration import compile_chapter
+        import narration_qa
+        import storage
+
+        base = storage.directory(DATA / "test-narration-qa")
+        sr = 24000
+
+        def write_wav(path, samples):
+            pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+            with wave.open(str(path), "wb") as w:
+                w.setparams((1, 2, sr, 0, "NONE", "not compressed"))
+                w.writeframes(pcm)
+
+        def speech_like(sec, seed=1):
+            rng = np.random.default_rng(seed)
+            n = int(sr * sec)
+            t = np.arange(n, dtype=np.float32) / sr
+            # Modulated multi-harmonic envelope resembling syllabic speech (varies every 250ms, never static drone)
+            carrier = np.zeros(n, dtype=np.float32)
+            step = int(sr * 0.20)
+            for i in range(0, n, step):
+                f0 = float(rng.uniform(140.0, 320.0))
+                sl = slice(i, min(n, i + step))
+                tt = t[sl]
+                sig = (0.18 * np.sin(2 * np.pi * f0 * tt)
+                       + 0.12 * np.sin(2 * np.pi * f0 * 2.1 * tt)
+                       + 0.06 * rng.standard_normal(len(tt)).astype(np.float32))
+                env = 0.0 if (i // step) % 9 == 8 else float(rng.uniform(0.5, 1.0))
+                carrier[sl] = sig * env
+            return carrier
+
+        # 1. Square/cubic unit normalization prevents 'm2' TTS triggers
+        ch_u = dict(title="Chapter 5", rows=[
+            dict(id="5:1", page=183, kind="lesson",
+                 raw="Skin covers 1.5 to 2 m2, while a sample measures 1 cm3 or 5 cm2.",
+                 text="Skin covers 1.5 to 2 m2, while a sample measures 1 cm3 or 5 cm2.", words=14),
+        ])
+        compiled = compile_chapter(ch_u, ch_u["rows"], dict(units=True, terms=False, edits={}), True)
+        spoken_text = " ".join(p.text for p in compiled)
+        self.assertIn("1.5 to 2 square meters", spoken_text)
+        self.assertIn("1 cubic centimeter", spoken_text)
+        self.assertIn("5 square centimeters", spoken_text)
+
+        passage = (
+            "The integumentary system refers to the skin and its accessory structures, "
+            "and it is responsible for much more than outward appearance. "
+            "In the adult human body, the skin covers an area of 1.5 to 2 square meters."
+        )
+
+        # 2. Layer 1 Acoustic Guard catches gargle runaways, truncations, dead stalls, drones, and clipping
+        good_wav = base / "good.wav"
+        write_wav(good_wav, speech_like(14.0, seed=7))
+        qa_good = narration_qa.inspect_take_audio(good_wav, passage, voice="qwen:Mira")
+        self.assertTrue(qa_good["ok"], qa_good)
+
+        runaway_wav = base / "runaway.wav"
+        write_wav(runaway_wav, speech_like(42.0, seed=9))
+        qa_run = narration_qa.inspect_take_audio(runaway_wav, passage, voice="qwen:Mira")
+        self.assertFalse(qa_run["ok"])
+        self.assertTrue(any(i["code"] == "runaway_duration" for i in qa_run["issues"]))
+
+        trunc_wav = base / "trunc.wav"
+        write_wav(trunc_wav, speech_like(2.0, seed=10))
+        qa_trunc = narration_qa.inspect_take_audio(trunc_wav, passage, voice="qwen:Mira")
+        self.assertFalse(qa_trunc["ok"])
+        self.assertTrue(any(i["code"] == "truncated_duration" for i in qa_trunc["issues"]))
+
+        stall_wav = base / "stall.wav"
+        write_wav(stall_wav, np.concatenate([speech_like(4.0, 11), np.zeros(int(sr * 3.0), dtype=np.float32), speech_like(6.0, 12)]))
+        qa_stall = narration_qa.inspect_take_audio(stall_wav, passage, voice="qwen:Mira")
+        self.assertFalse(qa_stall["ok"])
+        self.assertTrue(any(i["code"] == "internal_silence" for i in qa_stall["issues"]))
+
+        drone_wav = base / "drone.wav"
+        tt = np.arange(int(sr * 12.0), dtype=np.float32) / sr
+        write_wav(drone_wav, 0.25 * np.sin(2 * np.pi * 220.0 * tt))
+        qa_drone = narration_qa.inspect_take_audio(drone_wav, passage, voice="qwen:Mira")
+        self.assertFalse(qa_drone["ok"])
+        self.assertTrue(any(i["code"] == "acoustic_collapse" for i in qa_drone["issues"]))
+
+        clip_wav = base / "clip.wav"
+        write_wav(clip_wav, np.clip(speech_like(12.0, 13) * 20.0, -1.0, 1.0))
+        qa_clip = narration_qa.inspect_take_audio(clip_wav, passage, voice="qwen:Mira")
+        self.assertFalse(qa_clip["ok"])
+        self.assertTrue(any(i["code"] == "severe_clipping" for i in qa_clip["issues"]))
+
+        # 3. Auto-retry self-heals via sentence split when attempts 0 and 1 glitch
+        calls = []
+        class FlakyEngine:
+            def speak(self, text, target, seed):
+                calls.append(text)
+                if len(calls) == 1:
+                    write_wav(target, speech_like(45.0, seed=1))  # runaway gargle
+                elif len(calls) == 2:
+                    write_wav(target, speech_like(1.8, seed=2))   # truncated
+                else:
+                    exp = narration_qa.expected_duration(text, voice="qwen:Mira")
+                    write_wav(target, speech_like(exp, seed=len(calls) + 20))
+
+        healed_wav = base / "healed.wav"
+        stats, qa_res, _, retries, mode = audio._synthesize_verified_take(
+            FlakyEngine(), passage, healed_wav, 12345, "qwen:Mira", 183, lambda: None,
+        )
+        self.assertEqual(mode, "split")
+        self.assertEqual(retries, 2)
+        self.assertTrue(qa_res["ok"], qa_res)
+        self.assertTrue(healed_wav.is_file())
+        self.assertEqual(len(calls), 4)  # 2 failed full attempts + 2 clean split halves
+
+        # 4. Layer 2 Whisper evaluator catches post-speech gargling tail AND avoids false positives on 1-word headings
+        gargle_arr = np.concatenate([speech_like(18.0, 31), speech_like(30.0, 32) * 0.45])
+        w_gargle = narration_qa.evaluate_whisper_result(
+            passage, 48.0, 0.0, 48.0, gargle_arr, sr,
+            dict(text=passage, segments=[dict(start=0.0, end=18.0, avg_logprob=-0.20, compression_ratio=1.4)]),
+            voice="qwen:Mira",
+        )
+        self.assertFalse(w_gargle["ok"])
+        self.assertTrue(any(i["code"] == "gargle_tail" for i in w_gargle["issues"]))
+
+        w_heading = narration_qa.evaluate_whisper_result(
+            "Hair", 0.8, 0.0, 0.7, speech_like(0.8, 33), sr,
+            dict(text="Hair.", segments=[dict(start=0.0, end=0.7, avg_logprob=-0.82, compression_ratio=0.7)]),
+            voice="qwen:Mira",
+        )
+        self.assertTrue(w_heading["ok"])
+
+        w_drop = narration_qa.evaluate_whisper_result(
+            passage, 8.0, 0.0, 8.0, speech_like(8.0, 34), sr,
+            dict(text="The integumentary system refers to the skin.",
+                 segments=[dict(start=0.0, end=7.8, avg_logprob=-0.25, compression_ratio=1.2)]),
+            voice="qwen:Mira",
+        )
+        self.assertFalse(w_drop["ok"])
+        self.assertTrue(any(i["code"] == "dropped_words" for i in w_drop["issues"]))
+
+        # 5. Layer 3 Production QA hard FAIL gate blocks glitched narration from YouTube upload
+        exp_dir = storage.directory(base / "exp_gate")
+        narration_qa.write_narration_qa_report(exp_dir, dict(
+            mode="whisper_gpu", overall="FAIL", total_takes=100, whisper_audited=100,
+            acoustic_retried=0, whisper_healed=0, failed_count=1,
+            remaining_issues=[dict(index=11, pages=[183], duration=71.9,
+                                   issues=[dict(code="gargle_tail", detail="53.6s gargling tail")])],
+        ))
+        fake_yt = exp_dir / "ch - YouTube.txt"
+        fake_yt.write_text("Chapters:\n0:00 Intro\n", encoding="utf8")
+        qa_fail = director.run_final_qa_audit(
+            exp_dir / "missing.mp4", exp_dir / "missing.png", fake_yt,
+            [], {}, [], [], 48000, 60.0, {"auto_qa": True}, folder=exp_dir,
+        )
+        nar_chk = next(c for c in qa_fail["checks"] if c["name"] == "Spoken Narration QA")
+        self.assertEqual(nar_chk["status"], "FAIL")
+        self.assertEqual(qa_fail["overall"], "FAIL")
+
+        narration_qa.write_narration_qa_report(exp_dir, dict(
+            mode="whisper_gpu", overall="PASS", total_takes=100, whisper_audited=100,
+            acoustic_retried=1, whisper_healed=1, failed_count=0, remaining_issues=[],
+        ))
+        qa_pass = director.run_final_qa_audit(
+            exp_dir / "missing.mp4", exp_dir / "missing.png", fake_yt,
+            [], {}, [], [], 48000, 60.0, {"auto_qa": True}, folder=exp_dir,
+        )
+        nar_chk_ok = next(c for c in qa_pass["checks"] if c["name"] == "Spoken Narration QA")
+        self.assertEqual(nar_chk_ok["status"], "PASS")
+        self.assertIn("2 auto-healed", nar_chk_ok["detail"])
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.
