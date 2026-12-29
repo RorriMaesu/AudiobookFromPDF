@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QVBoxLayout,
 )
 
+import director
 import storage
 import video
 from window import button, label, line, paper
@@ -22,8 +23,8 @@ class VideoDialog(QDialog):
         self.cfg = video.defaults(studio.prefs)
         self.edition = studio.latest_edition()
         self.setWindowTitle("YouTube study video")
-        self.resize(720, 620)
-        self.setMinimumWidth(640)
+        self.resize(780, 710)
+        self.setMinimumWidth(700)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
@@ -71,6 +72,17 @@ class VideoDialog(QDialog):
         grid.addWidget(self.resolution, 2, 1)
         grid.setColumnStretch(1, 1)
         sc.addLayout(grid)
+
+        self.llm_director = QCheckBox("Use Local LLM Visual Director (plan prompts + study bullets from transcript)")
+        self.llm_director.setChecked(self.cfg.get("llm_director", True))
+        self.auto_qa = QCheckBox("Run automatic Visual + Audio + YouTube QA checks (auto-regenerate flawed images)")
+        self.auto_qa.setChecked(self.cfg.get("auto_qa", True))
+        self.director_badge = label("", "Mint")
+        self.dl_llm_btn = button("Download LLM Director…", lambda: self._open_model_downloader("qwen3_vl_4b"), "Quiet")
+        sc.addWidget(self.llm_director)
+        sc.addWidget(self.auto_qa)
+        sc.addLayout(line((self.director_badge, 1), self.dl_llm_btn))
+        self._refresh_director_badge()
 
         self.sync_figures = QCheckBox("Auto-sync real labeled diagrams from the source PDF (Figure X.Y)")
         self.sync_figures.setChecked(self.cfg["sync_figures"])
@@ -158,19 +170,34 @@ class VideoDialog(QDialog):
         self.art_engine.setCurrentIndex(max(0, idx))
         self.art_engine.blockSignals(False)
 
-    def _open_model_downloader(self):
+    def _refresh_director_badge(self):
+        llm = director.discover_director_llm()
+        if llm:
+            self.director_badge.setObjectName("Mint")
+            self.director_badge.setText(f"●  {llm['label']} ready (Vision QA active)")
+            self.dl_llm_btn.hide()
+        else:
+            self.director_badge.setObjectName("Hint")
+            self.director_badge.setText("○  Qwen3-VL 4B not downloaded yet (rule-based notes + technical QA still active)")
+            self.dl_llm_btn.show()
+        self.director_badge.style().polish(self.director_badge)
+
+    def _open_model_downloader(self, pack_override=None):
         if self.running:
             return
         from setup_ui import SetupDialog
         chosen = self.art_engine.currentData()
-        target_pack = chosen if chosen in {"z_image_turbo", "flux2_klein_4b"} else "z_image_turbo"
+        target_pack = pack_override or (chosen if chosen in {"z_image_turbo", "flux2_klein_4b"} else "z_image_turbo")
         dlg = SetupDialog(self.studio, select_pack=target_pack)
         dlg.exec()
         dlg.deleteLater()
         self._populate_art_engines()
+        self._refresh_director_badge()
         models = video.discover_image_models()
         if target_pack in models:
             self.status.setText(f"{models[target_pack]['label']} is installed in {storage.MODELS_DIR} and ready to use.")
+        elif target_pack == "qwen3_vl_4b" and director.discover_director_llm():
+            self.status.setText(f"Qwen3-VL 4B Director & Vision QA installed in {storage.MODELS_DIR} and ready.")
 
     def _browse_pdf(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose source PDF for textbook figures",
@@ -184,6 +211,8 @@ class VideoDialog(QDialog):
             enabled=self.enabled.isChecked(),
             theme=self.theme.currentData() or "dark",
             art_engine=self.art_engine.currentData() or "auto",
+            llm_director=self.llm_director.isChecked(),
+            auto_qa=self.auto_qa.isChecked(),
             resolution=self.resolution.currentData() or "1080p",
             sync_figures=self.sync_figures.isChecked(),
             live_captions=self.live_captions.isChecked(),

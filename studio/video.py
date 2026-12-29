@@ -86,6 +86,8 @@ def defaults(prefs=None):
         enabled=False,
         theme="dark",
         art_engine="auto",
+        llm_director=True,
+        auto_qa=True,
         sync_figures=True,
         live_captions=True,
         show_waveform=True,
@@ -172,7 +174,7 @@ def discover_image_models(override=None):
             python=py, comfy=comfy, unet=z_unet, clip=z_clip, vae=z_vae,
             clip_type="LUMINA2", latent_channels=16, downscale=8,
             steps=8, cfg=1.0, max_art=6,
-            label="Z-Image-Turbo (6B · 8 steps · ~3s/img)",
+            label="Z-Image-Turbo 6B (~4s/img)",
             fingerprint=fp,
         )
 
@@ -557,7 +559,8 @@ def _run_image_gen_worker(job_file):
     return 0
 
 
-def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, cancelled=lambda: False):
+def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, cancelled=lambda: False,
+                    custom_prompts=None, seed_offsets=None):
     """Return cached or freshly generated local artworks using the selected or fastest local image model."""
     art_dir = directory(storage.DATA / "video_art")
     chosen = best_image_model(cfg["art_engine"])
@@ -567,23 +570,27 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
                 f"The selected image model ({cfg['art_engine']}) is not installed yet. "
                 "Open Models & storage -> Download AI Models to install it, or switch Section artwork to Auto."
             )
-        return [None] * len(topics), "Editorial Canvas (CPU)"
+        return [None] * len(topics), ["Editorial Canvas"] * len(topics), "Editorial Canvas (CPU)"
 
     outputs = []
+    prompts_used = []
     pending = []
     for idx, topic in enumerate(topics):
-        prompt = _art_prompt(topic, book_title, cfg["theme"], variant=idx)
-        seed = int(hashlib.sha256(f"{topic}:{idx}:{cfg['theme']}".encode("utf8")).hexdigest()[:8], 16)
+        custom = (custom_prompts[idx] if custom_prompts and idx < len(custom_prompts) else "") or ""
+        prompt = custom.strip() or _art_prompt(topic, book_title, cfg["theme"], variant=idx)
+        offset = int(seed_offsets[idx]) if seed_offsets and idx < len(seed_offsets) else 0
+        seed = (int(hashlib.sha256(f"{topic}:{idx}:{cfg['theme']}".encode("utf8")).hexdigest()[:8], 16) + offset * 7919) & 0x7FFFFFFF
         key = hashlib.sha256(
             json.dumps([chosen["arch"], prompt, seed, chosen["steps"], chosen["fingerprint"]]).encode("utf8")
         ).hexdigest()[:20]
         target = safe(art_dir / f"{key}.png")
         outputs.append(str(target))
+        prompts_used.append(prompt)
         if not (target.is_file() and target.stat().st_size > 10_000):
             pending.append(dict(prompt=prompt, seed=seed, output=str(target)))
 
     if not pending:
-        return outputs, f"{chosen['label']} (cached)"
+        return outputs, prompts_used, f"{chosen['label']} (cached)"
 
     if cancelled():
         raise StudioError("Video generation stopped.")
@@ -637,11 +644,11 @@ def ensure_artworks(topics, book_title, cfg, progress=lambda d, t, m: None, canc
                 proc.stdout.close()
             if rc != 0:
                 if cfg["art_engine"] == "auto":
-                    return [None] * len(topics), "Editorial Canvas (CPU fallback)"
+                    return [None] * len(topics), prompts_used, "Editorial Canvas (CPU fallback)"
                 raise StudioError(f"{chosen['label']} failed to generate artwork. Check logs/image-gen-worker.stderr.log.")
     finally:
         job_file.unlink(missing_ok=True)
-    return outputs, chosen["label"]
+    return outputs, prompts_used, chosen["label"]
 
 
 def _ensure_qt():
@@ -950,30 +957,51 @@ def render_slide(out_path, slide, book_title, chapter_title, cfg, width, height,
         p.setPen(QPen(QColor(*theme_cfg["card_border"]), max(1.0, 1.5 * sy)))
         p.drawPath(art_clip)
 
-        # Right editorial panel: Section heading & study context
-        txt_x = art_rect.right() + 44 * sx
-        txt_w = card_rect.right() - txt_x - 36 * sx
+        # Right editorial panel: Section heading & grounded LLM/study takeaway bullets
+        txt_x = art_rect.right() + 42 * sx
+        txt_w = card_rect.right() - txt_x - 34 * sx
         f_k = QFont("Segoe UI")
-        f_k.setPixelSize(int(18 * sy))
+        f_k.setPixelSize(int(17 * sy))
         f_k.setBold(True)
         p.setFont(f_k)
         p.setPen(QColor(theme_cfg["mint"]))
-        p.drawText(QRectF(txt_x, art_y + 36 * sy, txt_w, 34 * sy), Qt.AlignLeft | Qt.AlignVCenter, "NOW STUDYING")
+        kicker = (f"KEY FOCUS  ·  {slide['focus_title'].upper()}" if slide.get("focus_title") else "NOW STUDYING")
+        p.drawText(QRectF(txt_x, art_y + 24 * sy, txt_w, 32 * sy), Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(kicker, Qt.ElideRight, int(txt_w)))
 
         f_s = QFont("Segoe UI")
-        f_s.setPixelSize(int(40 * sy))
+        f_s.setPixelSize(int(36 * sy))
         f_s.setBold(True)
         p.setFont(f_s)
         p.setPen(QColor(theme_cfg["ink"]))
-        p.drawText(QRectF(txt_x, art_y + 84 * sy, txt_w, 260 * sy),
+        p.drawText(QRectF(txt_x, art_y + 66 * sy, txt_w, 160 * sy),
                    Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, sec_label)
 
-        if slide.get("note"):
+        bullets = slide.get("bullets") or []
+        if bullets:
+            # Subtle divider rule above study notes
+            p.fillRect(int(txt_x), int(art_y + 228 * sy), int(min(180 * sx, txt_w)), max(2, int(2 * sy)),
+                       QColor(theme_cfg["accent"]))
+            f_bl = QFont("Segoe UI")
+            f_bl.setPixelSize(int(21 * sy))
+            p.setFont(f_bl)
+            cur_y = art_y + 250 * sy
+            for b_txt in bullets[:3]:
+                if cur_y > art_rect.bottom() - 46 * sy:
+                    break
+                p.setPen(QColor(theme_cfg["mint"]))
+                p.drawText(QRectF(txt_x, cur_y, 26 * sx, 34 * sy), Qt.AlignLeft | Qt.AlignTop, "✦")
+                p.setPen(QColor(theme_cfg["ink"] if cfg["theme"] == "dark" else theme_cfg["muted"]))
+                rect = QRectF(txt_x + 28 * sx, cur_y, txt_w - 28 * sx, 118 * sy)
+                br = p.boundingRect(rect, Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, b_txt)
+                p.drawText(rect, Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, b_txt)
+                cur_y += max(56 * sy, br.height() + 20 * sy)
+        elif slide.get("note"):
             f_n = QFont("Segoe UI")
             f_n.setPixelSize(int(22 * sy))
             p.setFont(f_n)
             p.setPen(QColor(theme_cfg["muted"]))
-            p.drawText(QRectF(txt_x, art_y + 360 * sy, txt_w, 220 * sy),
+            p.drawText(QRectF(txt_x, art_y + 256 * sy, txt_w, 260 * sy),
                        Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, slide["note"])
 
     # ── Dedicated Frosted Bottom Reading Bar (for live ASS captions) ─────────────
@@ -1104,24 +1132,33 @@ def _fmt_yt_timestamp(seconds):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
-def build_slide_plan(chapter, record, queue, figures, marks, total_duration, artworks, book_title, music_info=None):
-    """Build deterministic millisecond-synced visual slide timeline covering the entire chapter."""
+def build_slide_plan(chapter, record, queue, figures, marks, total_duration, artworks, book_title,
+                     music_info=None, director_plans=None):
+    """Build deterministic millisecond-synced visual slide timeline enriched with LLM Director study notes."""
     rate = record["rate"]
     sec_points = [(s / rate, title) for s, title in marks] if marks else [(0.0, chapter["title"])]
     if not sec_points or sec_points[0][0] > 0.5:
         sec_points.insert(0, (0.0, chapter["title"]))
 
-    def section_at(t):
-        current_idx, current_title = 0, sec_points[0][1]
-        for idx, (st, title) in enumerate(sec_points):
-            if st <= t + 0.25:
-                current_idx, current_title = idx, title
-        return current_idx, current_title
+    plans = list(director_plans or [])
 
-    def art_for(sec_idx):
+    def plan_at(t):
+        if not plans:
+            current_idx, current_title = 0, sec_points[0][1]
+            for idx, (st, title) in enumerate(sec_points):
+                if st <= t + 0.25:
+                    current_idx, current_title = idx, title
+            return current_idx, current_title, "", []
+        chosen = plans[0]
+        for pl in plans:
+            if pl["start"] <= t + 0.25:
+                chosen = pl
+        return chosen["slot"], chosen["section"], chosen.get("focus_title", ""), chosen.get("study_bullets", [])
+
+    def art_for(slot_idx):
         if not artworks:
             return None
-        return artworks[sec_idx % len(artworks)]
+        return artworks[slot_idx % len(artworks)]
 
     subtitle_bits = [book_title]
     if music_info and music_info.get("mood"):
@@ -1129,16 +1166,28 @@ def build_slide_plan(chapter, record, queue, figures, marks, total_duration, art
     if figures:
         subtitle_bits.append(f"{len(figures)} synced textbook diagrams")
 
+    s0_idx, s0_sec, s0_focus, s0_bullets = plan_at(0.0)
     events = [
         (0.0, dict(kind="hero", section=chapter["title"], art=art_for(0),
                    subtitle="   ·   ".join(subtitle_bits))),
-        (min(6.0, total_duration * 0.25), dict(kind="section", section=sec_points[0][1], art=art_for(0),
-                                               note="Listen along with live synced captions and textbook diagrams.")),
+        (min(6.0, total_duration * 0.25), dict(
+            kind="section", section=s0_sec, art=art_for(s0_idx),
+            focus_title=s0_focus, bullets=s0_bullets,
+            note="Listen along with live synced captions and textbook diagrams.",
+        )),
     ]
 
-    for idx, (st, title) in enumerate(sec_points[1:], 1):
-        events.append((st, dict(kind="section", section=title, art=art_for(idx),
-                                note=f"Section {idx} of {max(1, len(sec_points) - 1)} in {chapter['title']}.")))
+    if plans:
+        for pl in plans[1:]:
+            events.append((pl["start"], dict(
+                kind="section", section=pl["section"], art=art_for(pl["slot"]),
+                focus_title=pl.get("focus_title", ""), bullets=pl.get("study_bullets", []),
+                note=f"Studying {pl['section']}.",
+            )))
+    else:
+        for idx, (st, title) in enumerate(sec_points[1:], 1):
+            events.append((st, dict(kind="section", section=title, art=art_for(idx),
+                                    note=f"Section {idx} of {max(1, len(sec_points) - 1)} in {chapter['title']}.")))
 
     # Insert synced figure slides right when the narrator references Figure X.Y!
     if figures:
@@ -1147,12 +1196,15 @@ def build_slide_plan(chapter, record, queue, figures, marks, total_duration, art
             refs = FIGURE_REF_RE.findall(text)
             for ref in refs:
                 if ref in figures:
-                    sec_idx, sec_title = section_at(t)
+                    slot_idx, sec_title, focus_t, bullets = plan_at(t)
                     events.append((max(6.0, t), dict(kind="figure", section=sec_title,
-                                                     art=art_for(sec_idx), figure=figures[ref])))
-                    # Return cleanly to section backdrop after ~75s if no newer event occurred
-                    events.append((t + 75.0, dict(kind="section", section=sec_title, art=art_for(sec_idx),
-                                                  note=f"Continuing {sec_title}.")))
+                                                     art=art_for(slot_idx), figure=figures[ref])))
+                    # Return cleanly to section backdrop + study notes after ~75s if no newer event occurred
+                    events.append((t + 75.0, dict(
+                        kind="section", section=sec_title, art=art_for(slot_idx),
+                        focus_title=focus_t, bullets=bullets,
+                        note=f"Continuing {sec_title}.",
+                    )))
                     break
 
     events.sort(key=lambda pair: pair[0])
@@ -1333,8 +1385,9 @@ def _encode_video(concat_file, audio_mp3, ass_path, out_mp4, cfg, width, height,
 
 def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: None,
                            cancelled=lambda: False, preview_seconds=None):
-    """Build 1080p YouTube MP4(s), Thumbnail PNG(s), and YouTube.txt from a completed audiobook export."""
+    """Build 1080p YouTube MP4(s), Thumbnail PNG(s), YouTube.txt, and automated QA Report."""
     import audio
+    import director
     import mixing
 
     if not re.fullmatch("[0-9a-f]{12}", edition or ""):
@@ -1359,6 +1412,7 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
 
     outputs = []
     art_engine_used = "Editorial Canvas (CPU)"
+    director_used = "Rule-based planner"
     for track_num, record in enumerate(index, 1):
         if cancelled():
             raise StudioError("YouTube video export stopped.")
@@ -1381,34 +1435,81 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
         # 1. Extract real labeled figures directly from the PDF (if enabled)
         figures = {}
         if cfg["sync_figures"] and pdf_path and Path(pdf_path).is_file():
-            progress(5, 100, f"Extracting textbook diagrams for {ch_title}…")
+            progress(4, 100, f"Extracting textbook diagrams for {ch_title}…")
             pages = [r["page"] for r in chapter["rows"]]
             if pages:
                 figures = extract_chapter_figures(pdf_path, min(pages), max(pages), staging / f"figs_{track_num:03}")
 
-        # 2. Prepare editorial artworks (up to 6 for fast turbo models, up to 3 for slower models)
+        # 2. LLM Visual Storyboard Director (plans concept art prompts + study-note bullets from transcript)
         active_model = best_image_model(cfg["art_engine"])
         max_art = active_model["max_art"] if active_model else 3
-        sec_titles = [ch_title]
-        for _, lbl in marks[1:]:
-            if lbl not in sec_titles and len(sec_titles) < max_art:
-                sec_titles.append(lbl)
-        artworks, art_engine_used = ensure_artworks(
-            sec_titles, book["title"], cfg,
-            progress=lambda d, t, m: progress(min(25, 8 + int(17 * d / max(1, t))), 100, m),
+        plan_res = director.plan_chapter_visuals(
+            book["title"], ch_title, marks, queue, record,
+            theme=cfg["theme"], use_llm=bool(cfg.get("llm_director", True)),
+            max_segments=max_art,
+            progress=lambda d, t, m: progress(min(14, 6 + int(8 * d / max(1, t))), 100, m),
             cancelled=cancelled,
         )
+        director_used = plan_res["label"]
+        d_plans = plan_res["plans"]
+        sec_titles = [pl["section"] for pl in d_plans] or [ch_title]
+        custom_prompts = [pl.get("art_prompt", "") for pl in d_plans]
+        seed_offsets = [0] * len(sec_titles)
 
-        # 3. Paint high-impact YouTube Thumbnail (1280x720)
+        # 3. Generate local artwork batch (isolated GPU subprocess -> 0 MB VRAM after exit)
+        artworks, prompts_used, art_engine_used = ensure_artworks(
+            sec_titles, book["title"], cfg,
+            progress=lambda d, t, m: progress(min(26, 15 + int(11 * d / max(1, t))), 100, m),
+            cancelled=cancelled,
+            custom_prompts=custom_prompts,
+            seed_offsets=seed_offsets,
+        )
+
+        # 4. Automatic Visual QA Gate + Self-Healing Regeneration (up to 2 automatic retries on failed images!)
+        art_qa = []
+        retried_art_count = 0
+        if cfg.get("auto_qa", True):
+            for retry_round in range(3):
+                art_entries = [
+                    dict(index=i, image=artworks[i], topic=sec_titles[i], prompt=prompts_used[i])
+                    for i in range(len(artworks))
+                ]
+                art_qa = director.inspect_artworks_qa(
+                    art_entries, theme=cfg["theme"], use_vlm=bool(cfg.get("llm_director", True)),
+                    progress=lambda d, t, m: progress(min(33, 27 + int(6 * d / max(1, t))), 100, m),
+                    cancelled=cancelled,
+                )
+                failed = [r for r in art_qa if not r.get("passed")]
+                if not failed or retry_round >= 2 or not active_model:
+                    break
+                for r in failed:
+                    i = r["index"]
+                    if r.get("fix_prompt"):
+                        custom_prompts[i] = r["fix_prompt"]
+                    seed_offsets[i] += 1
+                    retried_art_count += 1
+                progress(31, 100, f"Auto-QA regenerating {len(failed)} artwork(s) with refined prompt…")
+                artworks, prompts_used, art_engine_used = ensure_artworks(
+                    sec_titles, book["title"], cfg,
+                    progress=lambda d, t, m: progress(31, 100, m),
+                    cancelled=cancelled,
+                    custom_prompts=custom_prompts,
+                    seed_offsets=seed_offsets,
+                )
+
+        # 5. Paint high-impact YouTube Thumbnail (1280x720)
         stem = mp3_path.stem
         suffix = " - Preview" if preview_seconds else ""
         thumb_path = safe(folder / f"{stem} - Thumbnail.png")
-        progress(28, 100, "Painting YouTube thumbnail…")
+        progress(35, 100, "Painting YouTube thumbnail…")
         render_thumbnail(thumb_path, book["title"], ch_title, artworks[0] if artworks else None, cfg, license_info)
 
-        # 4. Build synced slide timeline & paint slide PNGs
-        progress(32, 100, "Building synced slide & diagram timeline…")
-        slides = build_slide_plan(chapter, record, queue, figures, marks, target_dur, artworks, book["title"], music_info)
+        # 6. Build synced slide timeline & paint slide PNGs (with LLM study bullets + synced PDF diagrams)
+        progress(38, 100, "Building synced slide & diagram timeline…")
+        slides = build_slide_plan(
+            chapter, record, queue, figures, marks, target_dur, artworks, book["title"],
+            music_info=music_info, director_plans=d_plans,
+        )
         slides_dir = directory(staging / f"slides_{track_num:03}")
         concat_lines = []
         for s_idx, slide in enumerate(slides):
@@ -1419,38 +1520,54 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
             concat_lines.append(f"file '{png.as_posix()}'")
             concat_lines.append(f"duration {slide['duration']:.4f}")
         if slides:
-            # FFmpeg concat demuxer requires repeating the final file without duration.
             concat_lines.append(f"file '{(slides_dir / f'slide_{len(slides) - 1:04d}.png').as_posix()}'")
         concat_file = safe(staging / f"slides_{track_num:03}.ffconcat")
         concat_file.write_text("\n".join(concat_lines) + "\n", encoding="utf8")
 
-        # 5. Write styled ASS synced live captions
+        # 7. Write styled ASS synced live captions
         ass_path = None
         if cfg["live_captions"] and queue:
-            progress(40, 100, "Generating synced live captions…")
+            progress(42, 100, "Generating synced live captions…")
             ass_path = write_ass_subtitles(queue, record, staging / f"captions_{track_num:03}.ass",
                                            cfg, width, height, max_seconds=target_dur)
 
-        # 6. Encode 1080p MP4 via FFmpeg
+        # 8. Encode 1080p MP4 via FFmpeg
         out_mp4 = safe(folder / f"{stem}{suffix}.mp4")
         t_enc = perf_counter()
         _encode_video(
             concat_file, mp3_path, ass_path, out_mp4, cfg, width, height, target_dur,
-            progress=lambda d, t, m: progress(42 + int(55 * d / max(1, t)), 100, m),
+            progress=lambda d, t, m: progress(44 + int(50 * d / max(1, t)), 100, m),
             cancelled=cancelled,
         )
         enc_sec = perf_counter() - t_enc
 
-        # 7. Write ready-to-paste YouTube description, timestamps & attribution
+        # 9. Write ready-to-paste YouTube description, timestamps & attribution
         yt_txt = safe(folder / f"{stem} - YouTube.txt")
         write_youtube_metadata(yt_txt, book["title"], ch_title, marks, rate, cfg,
                                license_info=license_info, voice_label=voice_label, music_info=music_info)
+
+        # 10. Post-encode Automated Full QA Audit (A/V sync, loudness, thumbnail, diagrams, chapters, attribution)
+        qa_summary = None
+        qa_txt_path = None
+        if cfg.get("auto_qa", True):
+            progress(96, 100, "Running automated final QA audit (A/V sync, loudness, chapters, attribution)…")
+            qa_summary = director.run_final_qa_audit(
+                out_mp4, thumb_path, yt_txt, slides, figures, art_qa, marks, rate,
+                target_dur, cfg, license_info=license_info, retried_art_count=retried_art_count,
+            )
+            qa_txt_path, _ = director.write_qa_report(folder, f"{stem}{suffix}", qa_summary)
+
         outputs.append(dict(
             mp4=str(out_mp4),
             thumbnail=str(thumb_path),
             youtube_txt=str(yt_txt),
+            qa_report=str(qa_txt_path) if qa_txt_path else "",
+            qa_overall=qa_summary["overall"] if qa_summary else "SKIPPED",
+            qa_passed=qa_summary["passed_count"] if qa_summary else 0,
+            qa_total=qa_summary["total_checks"] if qa_summary else 0,
             slides=len(slides),
             figures=len(figures),
+            retried_art=retried_art_count,
             duration=round(target_dur, 1),
             encode_seconds=round(enc_sec, 1),
         ))
@@ -1464,17 +1581,21 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
         sub = Path(copy_dest) / audio.filename(book_title)
         sub.mkdir(parents=True, exist_ok=True)
         for v in outputs:
-            for key_name in ("mp4", "thumbnail", "youtube_txt"):
-                src = Path(v[key_name])
-                if src.is_file():
-                    shutil.copy2(src, sub / src.name)
+            for key_name in ("mp4", "thumbnail", "youtube_txt", "qa_report"):
+                if v.get(key_name) and Path(v[key_name]).is_file():
+                    shutil.copy2(Path(v[key_name]), sub / Path(v[key_name]).name)
 
-    progress(100, 100, "YouTube video, thumbnail, and chapter timestamps ready!")
+    qa_badge = f"QA {outputs[0]['qa_overall']} ({outputs[0]['qa_passed']}/{outputs[0]['qa_total']})" if outputs else ""
+    progress(100, 100, f"YouTube video, thumbnail, and chapters ready! {qa_badge}".strip())
     return dict(
         path=outputs[0]["mp4"],
         folder=str(folder),
         videos=outputs,
         art_engine=art_engine_used,
+        director=director_used,
+        qa_overall=outputs[0]["qa_overall"] if outputs else "SKIPPED",
+        qa_passed=outputs[0]["qa_passed"] if outputs else 0,
+        qa_total=outputs[0]["qa_total"] if outputs else 0,
         preview=bool(preview_seconds),
         total_figures=sum(v["figures"] for v in outputs),
         total_slides=sum(v["slides"] for v in outputs),

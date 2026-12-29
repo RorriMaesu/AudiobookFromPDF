@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 import check_audio
 import diagnostics
+import director
 import model_manager
 import music
 from power import AwakeGuard
@@ -110,8 +111,8 @@ class SetupDialog(QDialog):
         self._initial_pack = select_pack
 
         self.setWindowTitle("Models, Local AI & Storage")
-        self.resize(840, 650)
-        self.setMinimumWidth(740)
+        self.resize(880, 700)
+        self.setMinimumSize(780, 640)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
@@ -178,8 +179,10 @@ class SetupDialog(QDialog):
         self.pack_hw.setWordWrap(True)
         self.pack_summary = label("", "Hint")
         self.pack_summary.setWordWrap(True)
+        self.pack_summary.setMinimumHeight(54)
         self.pack_meta = label("", "Hint")
         self.pack_meta.setWordWrap(True)
+        self.pack_meta.setMinimumHeight(38)
         self.pack_state_lbl = label("", "Mint")
         self.pack_state_lbl.setWordWrap(True)
         detail.addWidget(self.pack_category)
@@ -226,6 +229,7 @@ class SetupDialog(QDialog):
             ("qwen", "Qwen3-TTS GPU Narrators"),
             ("acestep", "ACE-Step 1.5 Local Music"),
             ("qwen_image", "Local Video Image Models"),
+            ("director_llm", "LLM Director & Vision QA"),
             ("ambient", "Ambient Synth Music (CPU)"),
             ("whisper", "Whisper Local Audio Check"),
             ("ffmpeg", "FFmpeg Audio Mastering"),
@@ -491,6 +495,11 @@ class SetupDialog(QDialog):
             self._set_status("qwen_image", True, f"Ready ({names})")
         else:
             self._set_status("qwen_image", False, "Optional (download Z-Image-Turbo / FLUX.2 Klein in tab 1, or use CPU Canvas)")
+        llm = director.discover_director_llm()
+        if llm:
+            self._set_status("director_llm", True, f"Ready ({llm['label']})")
+        else:
+            self._set_status("director_llm", False, "Optional (download Qwen3-VL 4B in tab 1 for LLM storyboarding & Vision QA)")
         self._set_status("ambient", True, "Always ready (offline 48 kHz stereo harmonic bed, 0 MB VRAM)")
         wh = check_audio.runtime()
         self._set_status("whisper", bool(wh), f"Ready ({wh[1].name})" if wh else "Not installed (download Whisper small.en in tab 1)")

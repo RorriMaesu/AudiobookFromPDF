@@ -1081,7 +1081,9 @@ class Studio(QMainWindow):
             kind = "2-minute YouTube preview MP4" if self.result.get("preview") else "1080p YouTube MP4, thumbnail & chapter timestamps"
             figs = self.result.get("total_figures", 0)
             art = self.result.get("art_engine", "local art")
-            self.message(f"{kind} ready! ({figs} synced PDF diagrams · {art}). Choose Show files.")
+            qa_ov = self.result.get("qa_overall", "")
+            qa_str = f" · QA {qa_ov} ({self.result.get('qa_passed', 0)}/{self.result.get('qa_total', 0)})" if qa_ov and qa_ov != "SKIPPED" else ""
+            self.message(f"{kind} ready! ({figs} synced PDF diagrams · {art}{qa_str}). Choose Show files.")
         elif job["action"] == "verify":
             self.message(f"Checked {self.result['reviewed']:,} of {self.result['total']:,} recordings. "
                          f"{self.result['flagged']:,} recordings flagged. "

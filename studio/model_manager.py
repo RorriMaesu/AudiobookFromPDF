@@ -1,12 +1,17 @@
-"""In-app local AI model catalog, resumable HTTP downloader, verification, and cleanup.
+"""In-app local AI model catalog, parallel resumable HTTP downloader, verification, and cleanup.
 
 Users always choose where models are downloaded and installed. Nothing downloads
 automatically without an explicit click.
 """
+import concurrent.futures
 from dataclasses import dataclass
 import hashlib
+import http.client
+import json
 import os
 from pathlib import Path
+import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -47,8 +52,32 @@ _ACE_BASE = "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve
 _QWEN_BASE = "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/resolve/main"
 _ZIMAGE_BASE = "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files"
 _FLUX2_KLEIN_BASE = "https://huggingface.co/Comfy-Org/flux2-klein/resolve/main/split_files"
+_QWEN3_VL_4B = "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/resolve/main"
 
 CATALOG = (
+    ModelPack(
+        id="qwen3_vl_4b",
+        name="Qwen3-VL 4B (LLM Director + Vision QA)",
+        category="Visual Director & QA",
+        hardware="NVIDIA GPU (10–16 GB VRAM · Apache-2.0)",
+        license="Apache-2.0",
+        summary="Reads your chapter script to plan tailored visual prompts & study-note bullets, then visually inspects every generated artwork and auto-regenerates any flawed image.",
+        subdir="llm/Qwen3-VL-4B-Instruct",
+        files=(
+            ModelFile("config.json", f"{_QWEN3_VL_4B}/config.json", 1),
+            ModelFile("chat_template.json", f"{_QWEN3_VL_4B}/chat_template.json", 1),
+            ModelFile("generation_config.json", f"{_QWEN3_VL_4B}/generation_config.json", 1),
+            ModelFile("preprocessor_config.json", f"{_QWEN3_VL_4B}/preprocessor_config.json", 1),
+            ModelFile("video_preprocessor_config.json", f"{_QWEN3_VL_4B}/video_preprocessor_config.json", 1),
+            ModelFile("tokenizer_config.json", f"{_QWEN3_VL_4B}/tokenizer_config.json", 1),
+            ModelFile("tokenizer.json", f"{_QWEN3_VL_4B}/tokenizer.json", 7),
+            ModelFile("vocab.json", f"{_QWEN3_VL_4B}/vocab.json", 3),
+            ModelFile("merges.txt", f"{_QWEN3_VL_4B}/merges.txt", 2),
+            ModelFile("model.safetensors.index.json", f"{_QWEN3_VL_4B}/model.safetensors.index.json", 1),
+            ModelFile("model-00001-of-00002.safetensors", f"{_QWEN3_VL_4B}/model-00001-of-00002.safetensors", 4738),
+            ModelFile("model-00002-of-00002.safetensors", f"{_QWEN3_VL_4B}/model-00002-of-00002.safetensors", 3728),
+        ),
+    ),
     ModelPack(
         id="z_image_turbo",
         name="Z-Image-Turbo 6B (Fast Video Art)",
@@ -189,11 +218,19 @@ def pack_status(pack_id, models_root=None):
     for f in pack.files:
         target = dest / f.rel_path
         part = target.with_suffix(target.suffix + ".part")
+        meta = part.with_suffix(part.suffix + ".meta")
         if target.is_file() and target.stat().st_size > 0:
             present += 1
             installed_bytes += target.stat().st_size
         elif part.is_file():
-            partial_bytes += part.stat().st_size
+            if meta.is_file():
+                try:
+                    md = json.loads(meta.read_text("utf8"))
+                    partial_bytes += min(int(md.get("total", 0)), len(md.get("done", [])) * int(md.get("chunk_size", 0)))
+                except Exception:
+                    partial_bytes += part.stat().st_size
+            else:
+                partial_bytes += part.stat().st_size
 
     if present == len(pack.files):
         return dict(state="installed", source="managed", location=str(dest),
@@ -218,11 +255,159 @@ def pack_status(pack_id, models_root=None):
                 installed_bytes=0, partial_bytes=0)
 
 
-def download_file_resumable(url, target, expected_sha256="", progress=None, cancelled=lambda: False,
-                            offset_done=0, grand_total=0, label="", max_retries=6):
-    """Stream one file over HTTP(S) with automatic Range reconnect retries, cancellation, SHA-256 check, and atomic rename."""
-    import http.client
+def _probe_range_support(url):
+    """Probe whether server supports HTTP 206 byte ranges and return (supports_ranges, total_bytes)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "AudiobookFromPDF/1.0", "Range": "bytes=0-0"})
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            if getattr(resp, "status", 200) != 206:
+                return False, int(resp.headers.get("Content-Length") or 0)
+            cr = resp.headers.get("Content-Range", "")
+            m = re.search(r"/(\d+)$", cr.strip())
+            if m:
+                return True, int(m.group(1))
+    except Exception:
+        pass
+    return False, 0
 
+
+def _download_file_parallel(url, part, total_size, progress=None, cancelled=lambda: False,
+                            offset_done=0, grand_total=0, label="", max_retries=6,
+                            workers=10, chunk_size=16 * 1024 * 1024):
+    """High-speed resumable multi-stream HTTP Range downloader (bypasses per-stream CDN throttling)."""
+    meta_path = part.with_suffix(part.suffix + ".meta")
+    num_chunks = (total_size + chunk_size - 1) // chunk_size
+    done_set = set()
+
+    if part.is_file() and meta_path.is_file():
+        try:
+            md = json.loads(meta_path.read_text("utf8"))
+            if (int(md.get("total", -1)) == total_size
+                    and int(md.get("chunk_size", -1)) == chunk_size
+                    and part.stat().st_size == total_size):
+                done_set = set(int(i) for i in md.get("done", []) if 0 <= int(i) < num_chunks)
+        except Exception:
+            done_set = set()
+
+    if not done_set:
+        # Fresh pre-allocation so threads write cleanly at disjoint offsets
+        meta_path.unlink(missing_ok=True)
+        with part.open("wb") as fh:
+            fh.truncate(total_size)
+
+    pending = [i for i in range(num_chunks) if i not in done_set]
+    if not pending:
+        meta_path.unlink(missing_ok=True)
+        return total_size
+
+    def chunk_bounds(idx):
+        s = idx * chunk_size
+        e = min(total_size - 1, s + chunk_size - 1)
+        return s, e, (e - s + 1)
+
+    resumed_bytes = sum(chunk_bounds(i)[2] for i in done_set)
+    session_bytes = [0]
+    last_report = [0.0]
+    t0 = time.monotonic()
+    total_for_ui = max(grand_total, offset_done + total_size)
+    io_lock = threading.Lock()
+    stop_event = threading.Event()
+
+    def save_meta():
+        tmp = meta_path.with_suffix(".meta.tmp")
+        tmp.write_text(json.dumps(dict(total=total_size, chunk_size=chunk_size, done=sorted(done_set))), encoding="utf8")
+        os.replace(tmp, meta_path)
+
+    fh = part.open("r+b")
+    try:
+        def fetch_chunk(idx):
+            start, end, expected = chunk_bounds(idx)
+            for attempt in range(max_retries + 1):
+                if stop_event.is_set() or cancelled():
+                    stop_event.set()
+                    raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "AudiobookFromPDF/1.0", "Range": f"bytes={start}-{end}"},
+                )
+                chunk_written = 0
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        if getattr(resp, "status", 200) != 206:
+                            raise OSError(f"Expected HTTP 206, got {getattr(resp, 'status', 200)}")
+                        pos = start
+                        while chunk_written < expected:
+                            if stop_event.is_set() or cancelled():
+                                stop_event.set()
+                                raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+                            buf = resp.read(min(256 * 1024, expected - chunk_written))
+                            if not buf:
+                                break
+                            with io_lock:
+                                fh.seek(pos)
+                                fh.write(buf)
+                                pos += len(buf)
+                                chunk_written += len(buf)
+                                session_bytes[0] += len(buf)
+                                now = time.monotonic()
+                                if progress and (now - last_report[0] >= 0.2):
+                                    elapsed = max(0.05, now - t0)
+                                    speed_mb = (session_bytes[0] / 2**20) / elapsed
+                                    done_all = offset_done + resumed_bytes + session_bytes[0]
+                                    pct = f"{100 * done_all / total_for_ui:.0f}%" if total_for_ui else ""
+                                    progress(
+                                        done_all,
+                                        total_for_ui,
+                                        f"Downloading {label or part.stem}  ·  {done_all / 2**20:.1f} MB "
+                                        f"{('/ ' + f'{total_for_ui / 2**20:.0f} MB ') if total_for_ui else ''}"
+                                        f"{pct}  ·  {speed_mb:.1f} MB/s ({workers}× streams)",
+                                    )
+                                    last_report[0] = now
+                    if chunk_written == expected:
+                        with io_lock:
+                            fh.flush()
+                            done_set.add(idx)
+                            save_meta()
+                        return expected
+                    raise OSError(f"Short chunk {idx}: {chunk_written}/{expected}")
+                except storage.StudioError:
+                    raise
+                except Exception as exc:
+                    if chunk_written:
+                        with io_lock:
+                            session_bytes[0] = max(0, session_bytes[0] - chunk_written)
+                    if attempt < max_retries and not stop_event.is_set() and not cancelled():
+                        time.sleep(min(8, 1.5 * (attempt + 1)))
+                        continue
+                    stop_event.set()
+                    raise storage.StudioError(
+                        f"Network interruption while downloading {label or part.stem}. Progress is saved — click Resume to continue."
+                    ) from exc
+
+        actual_workers = max(1, min(workers, len(pending)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=actual_workers) as ex:
+            futs = [ex.submit(fetch_chunk, i) for i in pending]
+            first_err = None
+            for fut in concurrent.futures.as_completed(futs):
+                try:
+                    fut.result()
+                except Exception as exc:
+                    stop_event.set()
+                    if first_err is None:
+                        first_err = exc
+            if first_err is not None:
+                raise first_err
+    finally:
+        fh.close()
+
+    meta_path.unlink(missing_ok=True)
+    return total_size
+
+
+def download_file_resumable(url, target, expected_sha256="", progress=None, cancelled=lambda: False,
+                            offset_done=0, grand_total=0, label="", max_retries=6,
+                            min_parallel_bytes=32 * 1024 * 1024, workers=10):
+    """Stream one file over HTTP(S) with parallel multi-stream Ranges (for large files), auto-resume, SHA-256 check, and atomic rename."""
     target = Path(target).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_size > 0:
@@ -233,89 +418,99 @@ def download_file_resumable(url, target, expected_sha256="", progress=None, canc
     part = target.with_suffix(target.suffix + ".part")
     written = part.stat().st_size if part.is_file() else 0
 
-    for attempt in range(max_retries + 1):
-        if cancelled():
-            raise storage.StudioError("Download paused. Click Download again anytime to resume.")
-        existing = part.stat().st_size if part.is_file() else 0
-        headers = {"User-Agent": "AudiobookFromPDF/1.0"}
-        if existing > 0:
-            headers["Range"] = f"bytes={existing}-"
+    supports_ranges, probed_total = _probe_range_support(url)
+    if supports_ranges and probed_total >= min_parallel_bytes:
+        chunk_sz = min(16 * 1024 * 1024, max(256 * 1024, probed_total // max(2, workers * 2)))
+        written = _download_file_parallel(
+            url, part, probed_total,
+            progress=progress, cancelled=cancelled,
+            offset_done=offset_done, grand_total=grand_total, label=label,
+            max_retries=max_retries, workers=workers, chunk_size=chunk_sz,
+        )
+    else:
+        for attempt in range(max_retries + 1):
+            if cancelled():
+                raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+            existing = part.stat().st_size if part.is_file() else 0
+            headers = {"User-Agent": "AudiobookFromPDF/1.0"}
+            if existing > 0:
+                headers["Range"] = f"bytes={existing}-"
 
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            resp = urllib.request.urlopen(req, timeout=60)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 416 and existing > 0:
-                part.unlink(missing_ok=True)
-                existing = 0
-                resp = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AudiobookFromPDF/1.0"}), timeout=60)
-            elif exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
-                if progress:
-                    progress(offset_done + existing, max(grand_total, offset_done + existing),
-                             f"Server busy (HTTP {exc.code}); resuming {target.name} in {2 * (attempt + 1)}s…")
-                time.sleep(min(10, 2 * (attempt + 1)))
-                continue
-            else:
-                raise storage.StudioError(f"Download failed (HTTP {exc.code}) for {target.name}. Check internet connection.") from exc
-        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            if attempt < max_retries:
-                if progress:
-                    progress(offset_done + existing, max(grand_total, offset_done + existing),
-                             f"Connection interrupted; auto-resuming {target.name} (attempt {attempt + 2}/{max_retries + 1})…")
-                time.sleep(min(10, 2 * (attempt + 1)))
-                continue
-            raise storage.StudioError(f"Could not connect to download {target.name}. Check your internet connection.") from exc
-
-        try:
-            with resp:
-                status_code = getattr(resp, "status", 200)
-                if existing > 0 and status_code != 206:
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                resp = urllib.request.urlopen(req, timeout=60)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and existing > 0:
+                    part.unlink(missing_ok=True)
                     existing = 0
-                content_len = int(resp.headers.get("Content-Length") or 0)
-                file_total = (existing + content_len) if content_len else 0
-                total_for_ui = max(grand_total, offset_done + file_total)
-                mode = "ab" if existing > 0 else "wb"
-                written = existing
-                t0 = time.monotonic()
-                last_report = 0.0
-                with part.open(mode) as dest:
-                    while True:
-                        if cancelled():
-                            raise storage.StudioError("Download paused. Click Download again anytime to resume.")
-                        chunk = resp.read(256 * 1024)
-                        if not chunk:
-                            break
-                        dest.write(chunk)
-                        written += len(chunk)
-                        now = time.monotonic()
-                        if progress and (now - last_report >= 0.15):
-                            elapsed = max(0.05, now - t0)
-                            speed_mb = ((written - existing) / 2**20) / elapsed
-                            done_all = offset_done + written
-                            pct = f"{100 * done_all / total_for_ui:.0f}%" if total_for_ui else ""
-                            progress(
-                                done_all,
-                                total_for_ui,
-                                f"Downloading {label or target.name}  ·  {done_all / 2**20:.1f} MB "
-                                f"{('/ ' + f'{total_for_ui / 2**20:.0f} MB ') if total_for_ui else ''}"
-                                f"{pct}  ·  {speed_mb:.1f} MB/s",
-                            )
-                            last_report = now
-                if file_total and written < file_total:
-                    raise OSError(f"Incomplete stream ({written}/{file_total} bytes)")
-                break
-        except storage.StudioError:
-            raise
-        except (TimeoutError, OSError, urllib.error.URLError, http.client.HTTPException) as exc:
-            if attempt < max_retries:
-                if progress:
-                    progress(offset_done + written, max(grand_total, offset_done + written),
-                             f"Network hiccup at {written / 2**20:.0f} MB; auto-resuming {target.name}…")
-                time.sleep(min(10, 2 * (attempt + 1)))
-                continue
-            raise storage.StudioError(
-                f"Connection timed out while downloading {target.name}. Your progress is saved — click Resume to continue."
-            ) from exc
+                    resp = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AudiobookFromPDF/1.0"}), timeout=60)
+                elif exc.code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                    if progress:
+                        progress(offset_done + existing, max(grand_total, offset_done + existing),
+                                 f"Server busy (HTTP {exc.code}); resuming {target.name} in {2 * (attempt + 1)}s…")
+                    time.sleep(min(10, 2 * (attempt + 1)))
+                    continue
+                else:
+                    raise storage.StudioError(f"Download failed (HTTP {exc.code}) for {target.name}. Check internet connection.") from exc
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                if attempt < max_retries:
+                    if progress:
+                        progress(offset_done + existing, max(grand_total, offset_done + existing),
+                                 f"Connection interrupted; auto-resuming {target.name} (attempt {attempt + 2}/{max_retries + 1})…")
+                    time.sleep(min(10, 2 * (attempt + 1)))
+                    continue
+                raise storage.StudioError(f"Could not connect to download {target.name}. Check your internet connection.") from exc
+
+            try:
+                with resp:
+                    status_code = getattr(resp, "status", 200)
+                    if existing > 0 and status_code != 206:
+                        existing = 0
+                    content_len = int(resp.headers.get("Content-Length") or 0)
+                    file_total = (existing + content_len) if content_len else 0
+                    total_for_ui = max(grand_total, offset_done + file_total)
+                    mode = "ab" if existing > 0 else "wb"
+                    written = existing
+                    t0 = time.monotonic()
+                    last_report = 0.0
+                    with part.open(mode) as dest:
+                        while True:
+                            if cancelled():
+                                raise storage.StudioError("Download paused. Click Download again anytime to resume.")
+                            chunk = resp.read(256 * 1024)
+                            if not chunk:
+                                break
+                            dest.write(chunk)
+                            written += len(chunk)
+                            now = time.monotonic()
+                            if progress and (now - last_report >= 0.15):
+                                elapsed = max(0.05, now - t0)
+                                speed_mb = ((written - existing) / 2**20) / elapsed
+                                done_all = offset_done + written
+                                pct = f"{100 * done_all / total_for_ui:.0f}%" if total_for_ui else ""
+                                progress(
+                                    done_all,
+                                    total_for_ui,
+                                    f"Downloading {label or target.name}  ·  {done_all / 2**20:.1f} MB "
+                                    f"{('/ ' + f'{total_for_ui / 2**20:.0f} MB ') if total_for_ui else ''}"
+                                    f"{pct}  ·  {speed_mb:.1f} MB/s",
+                                )
+                                last_report = now
+                    if file_total and written < file_total:
+                        raise OSError(f"Incomplete stream ({written}/{file_total} bytes)")
+                    break
+            except storage.StudioError:
+                raise
+            except (TimeoutError, OSError, urllib.error.URLError, http.client.HTTPException) as exc:
+                if attempt < max_retries:
+                    if progress:
+                        progress(offset_done + written, max(grand_total, offset_done + written),
+                                 f"Network hiccup at {written / 2**20:.0f} MB; auto-resuming {target.name}…")
+                    time.sleep(min(10, 2 * (attempt + 1)))
+                    continue
+                raise storage.StudioError(
+                    f"Connection timed out while downloading {target.name}. Your progress is saved — click Resume to continue."
+                ) from exc
 
     if expected_sha256:
         if progress:
@@ -381,7 +576,10 @@ def remove_pack(pack_id, models_root=None):
                 keep_files.add((other_dest / of.rel_path).resolve())
     removed = 0
     for f in pack.files:
-        for candidate in (dest / f.rel_path, (dest / f.rel_path).with_suffix(Path(f.rel_path).suffix + ".part")):
+        p = dest / f.rel_path
+        part = p.with_suffix(p.suffix + ".part")
+        meta = part.with_suffix(part.suffix + ".meta")
+        for candidate in (p, part, meta):
             candidate = candidate.resolve()
             if candidate in keep_files:
                 continue

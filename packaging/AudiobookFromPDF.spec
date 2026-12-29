@@ -10,7 +10,7 @@ datas = [(str(p), "studio") for p in sorted(STUDIO.glob("*.py"))]
 datas += collect_data_files("imageio_ffmpeg")
 
 hiddenimports = [
-    "audio", "check_audio", "diagnostics", "export_ui", "findings", "jobs",
+    "audio", "check_audio", "diagnostics", "director", "export_ui", "findings", "jobs",
     "medical", "mixing", "model_manager", "music", "music_ui", "narration",
     "onboarding_ui", "pacing", "policy", "power", "pronunciation_ui",
     "qwen_fast", "reader", "review", "setup_ui", "speaker", "speech_diff",

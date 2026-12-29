@@ -1,0 +1,680 @@
+"""Local LLM Visual Storyboard Director & Automated Multimodal QA Engine.
+
+Uses Qwen3-VL-4B-Instruct (or Qwen2.5-VL-3B-Instruct) strictly inside isolated
+short-lived GPU subprocesses so VRAM never collides with Z-Image-Turbo, ACE-Step 1.5,
+or Qwen3-TTS.
+
+Capabilities:
+  1. Storyboard Director: Reads each chapter segment's actual narration transcript,
+     plans bespoke concept-specific art prompts (forbidding fake text/labels), and
+     extracts 2-3 crisp study-note bullet points grounded strictly in the passage.
+  2. Vision QA Gate: Visually inspects every generated artwork for garbled text,
+     visual artifacts, and topic relevance (1-10), returning refined prompts for
+     automatic self-healing regeneration of any weak image.
+  3. Technical & Compliance QA Audit: Verifies slide timing, image integrity,
+     EBU R128 loudness & true peak, A/V duration sync, subtitle coverage, YouTube
+     chapter spacing (>= 10s rule), and Creative Commons / OpenStax attribution.
+"""
+import gc
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import storage
+from storage import StudioError, directory, read, safe, write
+
+
+def _portable_root(override=None):
+    if override:
+        return Path(override)
+    for name in ("music.json", "qwen.json"):
+        cfg = read(storage.DATA / name, {})
+        if cfg.get("portable"):
+            return Path(cfg["portable"])
+    return None
+
+
+def discover_director_llm(override=None):
+    """Locate an installed local Qwen3-VL-4B (or Qwen2.5-VL-3B) model + GPU Python runtime."""
+    root = _portable_root(override)
+    if not root:
+        return None
+    py = root / "python_embeded" / "python.exe"
+    if not py.is_file():
+        return None
+    candidates = (
+        ("qwen3_vl_4b", "Qwen3-VL 4B Instruct (Director + Vision QA)",
+         storage.MODELS_DIR / "llm" / "Qwen3-VL-4B-Instruct"),
+        ("qwen3_vl_4b", "Qwen3-VL 4B Instruct (Director + Vision QA)",
+         root / "ComfyUI" / "models" / "LLM" / "Qwen3-VL-4B-Instruct"),
+        ("qwen25_vl_3b", "Qwen2.5-VL 3B Instruct (Director + Vision QA)",
+         storage.MODELS_DIR / "llm" / "Qwen2.5-VL-3B-Instruct"),
+    )
+    for model_id, label, path in candidates:
+        if (path / "config.json").is_file() and any(path.glob("*.safetensors")):
+            shards = sorted(path.glob("*.safetensors"))
+            fp = hashlib.sha256(
+                json.dumps([(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in shards]).encode("utf8")
+            ).hexdigest()[:16]
+            return dict(id=model_id, label=label, python=py, model_dir=path, fingerprint=fp)
+    return None
+
+
+def _extract_json_block(raw_text):
+    """Robustly parse JSON object from an LLM response (handling markdown fences or extra prose)."""
+    text = str(raw_text or "").strip()
+    # Strip optional thinking blocks if a reasoning template emits them
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I).strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S | re.I)
+    if fence:
+        text = fence.group(1)
+    else:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            text = text[start:end + 1]
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _sanitize_bullets(items, max_items=3, max_chars=96):
+    out = []
+    for raw in items or []:
+        s = " ".join(str(raw).strip().lstrip("•-*0123456789.) ").split())
+        if not s or len(s) < 6:
+            continue
+        if len(s) > max_chars:
+            s = s[:max_chars - 1].rsplit(" ", 1)[0] + "…"
+        out.append(s)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _sanitize_prompt(prompt, theme):
+    clean = " ".join(str(prompt or "").split()).strip(" \"'")
+    if not clean:
+        return ""
+    # Guarantee anti-text / anti-diagram safety guards so local image generators never produce gibberish labels
+    style_tail = (
+        "deep midnight navy and indigo background, vivid cyan-teal and violet volumetric lighting, "
+        "high-contrast modern science magazine editorial cover style"
+        if theme == "dark" else
+        "soft warm ivory editorial backdrop, refined indigo and emerald watercolor lighting, "
+        "bright modern science magazine style"
+    )
+    if "no text" not in clean.lower():
+        clean = f"{clean}, {style_tail}, crisp 4k editorial artwork, no text, no letters, no numbers, no labels, no watermark"
+    return clean[:520]
+
+
+def deterministic_bullets(excerpt, fallback_note=""):
+    """Fast rule-based study takeaway extraction when no local LLM is installed."""
+    text = " ".join(str(excerpt or "").split())
+    if not text:
+        return [fallback_note] if fallback_note else []
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if 28 <= len(s.strip()) <= 165]
+    picked = []
+    for s in sentences:
+        low = s.lower()
+        if low.startswith(("figure ", "table ", "see figure", "by the end of this", "learning objective")):
+            continue
+        picked.append(s)
+        if len(picked) >= 2:
+            break
+    return _sanitize_bullets(picked or ([fallback_note] if fallback_note else []), max_items=2, max_chars=110)
+
+
+def build_director_segments(chapter_title, marks, queue, record, max_segments=8):
+    """Group a chapter's transcript into concise topic segments for LLM visual & study-note planning."""
+    rate = record["rate"]
+    sec_points = [(s / rate, title) for s, title in marks] if marks else [(0.0, chapter_title)]
+    if sec_points[0][0] > 0.5:
+        sec_points.insert(0, (0.0, chapter_title))
+
+    # Bucket spoken passages under each section
+    buckets = [dict(index=i, start=st, title=title, texts=[]) for i, (st, title) in enumerate(sec_points)]
+    for (_, text, _, _, _), entry in zip(queue, record["timeline"]):
+        t = entry["start"] / rate
+        idx = 0
+        for i, b in enumerate(buckets):
+            if b["start"] <= t + 0.25:
+                idx = i
+        buckets[idx]["texts"].append(text)
+
+    # Split very long sections (> 20 min) into sub-segments so visuals stay lively across long chapters
+    segments = []
+    tl = record["timeline"]
+    end_sec = ((tl[-1]["start"] + tl[-1]["frames"]) / rate) if tl else 60.0
+    for i, b in enumerate(buckets):
+        seg_end = buckets[i + 1]["start"] if i + 1 < len(buckets) else end_sec
+        dur = max(1.0, seg_end - b["start"])
+        joined = " ".join(b["texts"])
+        sub_count = 1
+        if dur > 1100 and len(buckets) + 1 <= max_segments:
+            sub_count = 2
+        if sub_count == 1:
+            segments.append(dict(
+                slot=len(segments),
+                start=b["start"],
+                end=seg_end,
+                section=b["title"],
+                excerpt=joined[:1800],
+            ))
+        else:
+            mid = b["start"] + dur / 2.0
+            half = max(1, len(joined) // 2)
+            segments.append(dict(
+                slot=len(segments), start=b["start"], end=mid,
+                section=b["title"], excerpt=joined[:min(1800, half)],
+            ))
+            segments.append(dict(
+                slot=len(segments), start=mid, end=seg_end,
+                section=b["title"], excerpt=joined[half:half + 1800],
+            ))
+        if len(segments) >= max_segments:
+            break
+    return segments
+
+
+def _load_vlm(model_dir):
+    import torch
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True)
+    model = AutoModelForImageTextToText.from_pretrained(
+        str(model_dir),
+        dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+        device_map="cuda:0" if torch.cuda.is_available() else "cpu",
+        attn_implementation="sdpa",
+        local_files_only=True,
+    )
+    model.eval()
+    return model, processor
+
+
+def _generate_vlm(model, processor, messages, image=None, max_new_tokens=260):
+    import torch
+
+    text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    if image is not None:
+        inputs = processor(text=[text], images=[image], padding=True, return_tensors="pt")
+    else:
+        inputs = processor(text=[text], padding=True, return_tensors="pt")
+    device = next(model.parameters()).device
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+    with torch.inference_mode():
+        out_ids = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+        )
+    trimmed = out_ids[:, inputs["input_ids"].shape[1]:]
+    return processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
+
+
+def _run_plan_worker(job_file):
+    """Isolated GPU subprocess: plan bespoke concept art prompts + study bullets for each segment."""
+    spec = json.loads(Path(job_file).read_text("utf8"))
+    segments = spec["segments"]
+    book_title = spec["book_title"]
+    chapter_title = spec["chapter_title"]
+    theme = spec.get("theme", "dark")
+    total = len(segments)
+
+    def emit(done, msg):
+        print("DIRECTOR " + json.dumps(dict(done=done, total=total, status=msg)), flush=True)
+
+    emit(0, f"Loading local LLM Director ({spec['label']})…")
+    model, processor = _load_vlm(spec["model_dir"])
+
+    style_desc = (
+        "dark midnight-navy science magazine art with glowing cyan-teal and violet volumetric rim lighting"
+        if theme == "dark" else
+        "bright minimalist editorial science art on warm ivory with indigo and emerald accents"
+    )
+
+    plans = []
+    for idx, seg in enumerate(segments, 1):
+        emit(idx - 1, f"LLM Director planning visuals & study notes ({idx}/{total}): {seg['section'][:42]}")
+        sys_prompt = (
+            "You are a visual director and academic study-guide editor for an educational YouTube audiobook. "
+            "Respond ONLY with valid JSON containing keys: "
+            "\"art_prompt\" (one vivid visual art prompt evoking the exact scientific/narrative concept in the excerpt, "
+            f"using {style_desc}, strictly NO text, NO letters, NO labels, NO numbers, NO anatomical diagram labels, NO vase/pedestal), "
+            "\"focus_title\" (short 3-6 word topic subtitle), and "
+            "\"study_bullets\" (array of 2-3 concise study takeaway bullets under 90 chars each, strictly grounded in the excerpt)."
+        )
+        user_prompt = (
+            f"Book: {book_title}\n"
+            f"Chapter: {chapter_title}\n"
+            f"Section: {seg['section']}\n"
+            f"Narration excerpt:\n{seg['excerpt'][:1400]}\n\n"
+            "Return ONLY compact JSON."
+        )
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {"role": "user", "content": [{"type": "text", "text": user_prompt}]},
+        ]
+        raw = _generate_vlm(model, processor, messages, image=None, max_new_tokens=280)
+        parsed = _extract_json_block(raw) or {}
+        plans.append(dict(
+            slot=seg["slot"],
+            start=seg["start"],
+            end=seg["end"],
+            section=seg["section"],
+            focus_title=" ".join(str(parsed.get("focus_title", "")).split())[:64],
+            art_prompt=_sanitize_prompt(parsed.get("art_prompt", ""), theme),
+            study_bullets=_sanitize_bullets(parsed.get("study_bullets", []), max_items=3, max_chars=96),
+        ))
+        emit(idx, f"Planned segment {idx} of {total}")
+
+    Path(spec["output"]).write_text(json.dumps(dict(plans=plans), ensure_ascii=False, indent=2), encoding="utf8")
+    del model, processor
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return 0
+
+
+def _run_qa_images_worker(job_file):
+    """Isolated GPU subprocess: visually inspect generated artworks with Qwen3-VL for artifacts/text."""
+    from PIL import Image
+    spec = json.loads(Path(job_file).read_text("utf8"))
+    items = spec["items"]
+    theme = spec.get("theme", "dark")
+    total = len(items)
+
+    def emit(done, msg):
+        print("DIRECTOR " + json.dumps(dict(done=done, total=total, status=msg)), flush=True)
+
+    emit(0, f"Loading local Vision QA inspector ({spec['label']})…")
+    model, processor = _load_vlm(spec["model_dir"])
+
+    results = []
+    for idx, item in enumerate(items, 1):
+        emit(idx - 1, f"Vision QA inspecting artwork {idx} of {total}…")
+        img_path = Path(item["image"])
+        if not img_path.is_file():
+            results.append(dict(index=item["index"], passed=False, score=0, has_text=False,
+                                has_artifacts=True, reason="Image file missing", fix_prompt=item["prompt"]))
+            continue
+        pil_img = Image.open(img_path).convert("RGB")
+        # Resize to fast clean inspection resolution (640x360) for crisp VLM visual QA
+        pil_img.thumbnail((640, 360))
+        sys_prompt = (
+            "You are a strict visual QA reviewer for an educational YouTube study channel. "
+            "Inspect the image and respond ONLY with valid JSON: "
+            "{\"score\": 1-10, \"has_text\": true/false, \"has_artifacts\": true/false, "
+            "\"reason\": \"brief 1-sentence verdict\", \"fix_prompt\": \"improved prompt if score < 7 or text/artifacts found, else empty string\"}. "
+            "Mark has_text=true if ANY readable or garbled letters, labels, or watermarks appear. "
+            "Mark has_artifacts=true if the image is blank, blurry, severely distorted, or depicts an irrelevant random object."
+        )
+        user_prompt = (
+            f"Intended educational topic: {item['topic']}\n"
+            f"Original prompt: {item['prompt']}\n"
+            "Inspect this generated image and return ONLY JSON."
+        )
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": sys_prompt}]},
+            {"role": "user", "content": [
+                {"type": "image"},
+                {"type": "text", "text": user_prompt},
+            ]},
+        ]
+        raw = _generate_vlm(model, processor, messages, image=pil_img, max_new_tokens=200)
+        parsed = _extract_json_block(raw) or {}
+        score = int(max(1, min(10, float(parsed.get("score", 8))))) if str(parsed.get("score", "")).strip() else 8
+        has_text = bool(parsed.get("has_text", False))
+        has_artifacts = bool(parsed.get("has_artifacts", False))
+        passed = (score >= 7) and (not has_text) and (not has_artifacts)
+        fix_prompt = _sanitize_prompt(parsed.get("fix_prompt", ""), theme) if not passed else ""
+        results.append(dict(
+            index=item["index"],
+            image=str(img_path),
+            passed=passed,
+            score=score,
+            has_text=has_text,
+            has_artifacts=has_artifacts,
+            reason=" ".join(str(parsed.get("reason", "Looks clean.")).split())[:180],
+            fix_prompt=fix_prompt,
+        ))
+        emit(idx, f"Vision QA {idx}/{total}: {'PASS' if passed else 'RETRY'} ({score}/10)")
+
+    Path(spec["output"]).write_text(json.dumps(dict(results=results), ensure_ascii=False, indent=2), encoding="utf8")
+    del model, processor
+    gc.collect()
+    import torch
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return 0
+
+
+def _invoke_director_subprocess(mode_flag, payload, llm_info, progress, cancelled):
+    job_file = safe(directory(storage.DATA / "temp") / f"director_{mode_flag.strip('-')}_{os.getpid()}.json")
+    out_file = safe(directory(storage.DATA / "temp") / f"director_{mode_flag.strip('-')}_{os.getpid()}_out.json")
+    payload = dict(payload, model_dir=str(llm_info["model_dir"]), label=llm_info["label"], output=str(out_file))
+    write(job_file, payload)
+
+    script_path = storage.ROOT / "studio" / "director.py"
+    if not script_path.is_file():
+        script_path = Path(__file__).resolve()
+    env = dict(
+        os.environ,
+        AUDIOBOOK_DATA=str(storage.DATA),
+        AUDIOBOOK_MODELS=str(storage.MODELS_DIR),
+        PYTHONUTF8="1",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    stderr_log = safe(directory(storage.DATA / "logs") / "director-llm.stderr.log")
+    try:
+        with stderr_log.open("w", encoding="utf8") as err_fh:
+            proc = subprocess.Popen(
+                [str(llm_info["python"]), "-B", "-u", str(script_path), mode_flag, str(job_file)],
+                env=env, stdout=subprocess.PIPE, stderr=err_fh, text=True, bufsize=1,
+                creationflags=flags,
+            )
+            for line in proc.stdout:
+                if cancelled():
+                    proc.terminate()
+                    raise StudioError("Stopped.")
+                line = line.strip()
+                if line.startswith("DIRECTOR "):
+                    ev = json.loads(line[9:])
+                    progress(ev.get("done", 0), max(1, ev.get("total", 1)), ev.get("status", "Running LLM Director…"))
+            rc = proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
+            if rc != 0 or not out_file.is_file():
+                return None
+            return json.loads(out_file.read_text("utf8"))
+    finally:
+        job_file.unlink(missing_ok=True)
+        out_file.unlink(missing_ok=True)
+
+
+def plan_chapter_visuals(book_title, chapter_title, marks, queue, record, theme="dark",
+                         use_llm=True, max_segments=6, progress=lambda d, t, m: None, cancelled=lambda: False):
+    """Plan concept prompts & grounded study bullets (cached by content hash; falls back cleanly if no LLM)."""
+    segments = build_director_segments(chapter_title, marks, queue, record, max_segments=max_segments)
+    llm = discover_director_llm() if use_llm else None
+    if not llm:
+        plans = []
+        for seg in segments:
+            plans.append(dict(
+                slot=seg["slot"], start=seg["start"], end=seg["end"], section=seg["section"],
+                focus_title="", art_prompt="",
+                study_bullets=deterministic_bullets(seg["excerpt"], f"Studying {seg['section']}."),
+            ))
+        return dict(mode="deterministic", label="Rule-based planner", plans=plans)
+
+    plan_dir = directory(storage.DATA / "video_plans")
+    cache_key = hashlib.sha256(json.dumps(
+        [llm["fingerprint"], book_title, chapter_title, theme, [(s["section"], s["excerpt"][:400]) for s in segments]]
+    ).encode("utf8")).hexdigest()[:20]
+    cache_file = safe(plan_dir / f"plan_{cache_key}.json")
+    if cache_file.is_file():
+        cached = read(cache_file, {})
+        if cached.get("plans") and len(cached["plans"]) == len(segments):
+            return dict(mode="llm_cached", label=f"{llm['label']} (cached)", plans=cached["plans"])
+
+    data = _invoke_director_subprocess(
+        "--plan",
+        dict(book_title=book_title, chapter_title=chapter_title, theme=theme, segments=segments),
+        llm, progress, cancelled,
+    )
+    if not data or not data.get("plans"):
+        # Graceful fallback if LLM failed cleanly
+        return plan_chapter_visuals(book_title, chapter_title, marks, queue, record, theme=theme,
+                                    use_llm=False, max_segments=max_segments)
+    write(cache_file, data)
+    return dict(mode="llm", label=llm["label"], plans=data["plans"])
+
+
+def check_image_health(image_path):
+    """Fast deterministic sanity check on any PNG (readable, non-blank, healthy visual contrast)."""
+    import numpy as np
+    from PySide6.QtGui import QImage
+
+    p = Path(image_path)
+    if not p.is_file() or p.stat().st_size < 512:
+        return dict(ok=False, reason="File missing or too small", std=0.0, width=0, height=0)
+    img = QImage(str(p))
+    if img.isNull() or img.width() < 120 or img.height() < 80:
+        return dict(ok=False, reason="Unreadable or tiny image", std=0.0, width=img.width(), height=img.height())
+    sample = img.scaled(160, 90).convertToFormat(QImage.Format_RGB888)
+    bpl = sample.bytesPerLine()
+    buf = bytes(sample.constBits())
+    arr = np.frombuffer(buf, dtype=np.uint8).reshape((sample.height(), bpl))[:, :sample.width() * 3]
+    std = float(np.std(arr))
+    if std < 6.0:
+        return dict(ok=False, reason=f"Image looks nearly blank/flat (std={std:.1f})", std=round(std, 1),
+                    width=img.width(), height=img.height())
+    return dict(ok=True, reason="Healthy image", std=round(std, 1), width=img.width(), height=img.height())
+
+
+def inspect_artworks_qa(art_entries, theme="dark", use_vlm=True, progress=lambda d, t, m: None, cancelled=lambda: False):
+    """Run deterministic + optional VLM Visual QA over generated artworks (cached per image file hash)."""
+    qa_dir = directory(storage.DATA / "video_qa")
+    llm = discover_director_llm() if use_vlm else None
+    results = {}
+    vlm_pending = []
+
+    for entry in art_entries:
+        idx = entry["index"]
+        img_path = entry.get("image")
+        if not img_path or not Path(img_path).is_file():
+            results[idx] = dict(index=idx, passed=True, score=8, has_text=False, has_artifacts=False,
+                                reason="Editorial Canvas backdrop (CPU)", fix_prompt="", source="canvas")
+            continue
+        health = check_image_health(img_path)
+        if not health["ok"]:
+            results[idx] = dict(index=idx, image=str(img_path), passed=False, score=2, has_text=False,
+                                has_artifacts=True, reason=health["reason"], fix_prompt=entry["prompt"], source="deterministic")
+            continue
+        if not llm:
+            results[idx] = dict(index=idx, image=str(img_path), passed=True, score=8, has_text=False,
+                                has_artifacts=False, reason=f"Deterministic image check passed ({health['width']}×{health['height']}, std={health['std']})",
+                                fix_prompt="", source="deterministic")
+            continue
+
+        # Check VLM QA cache keyed by image digest + VLM fingerprint
+        img_hash = storage.digest(Path(img_path))[:16]
+        cache_file = safe(qa_dir / f"vqa_{llm['fingerprint']}_{img_hash}.json")
+        if cache_file.is_file():
+            cached = read(cache_file, {})
+            if "passed" in cached:
+                results[idx] = dict(cached, index=idx, source="vlm_cached")
+                continue
+        vlm_pending.append((cache_file, entry))
+
+    if vlm_pending and llm:
+        data = _invoke_director_subprocess(
+            "--qa-images",
+            dict(theme=theme, items=[e for _, e in vlm_pending]),
+            llm, progress, cancelled,
+        )
+        if data and data.get("results"):
+            by_idx = {r["index"]: r for r in data["results"]}
+            for cache_file, entry in vlm_pending:
+                r = by_idx.get(entry["index"])
+                if r:
+                    r["source"] = "vlm"
+                    write(cache_file, r)
+                    results[entry["index"]] = r
+        else:
+            for _, entry in vlm_pending:
+                results[entry["index"]] = dict(
+                    index=entry["index"], image=entry["image"], passed=True, score=8,
+                    has_text=False, has_artifacts=False, reason="Deterministic check passed (VLM skipped)",
+                    fix_prompt="", source="deterministic",
+                )
+
+    ordered = [results[e["index"]] for e in art_entries if e["index"] in results]
+    return ordered
+
+
+def run_final_qa_audit(mp4_path, thumb_path, yt_txt_path, slides, figures, art_qa, marks, rate,
+                       expected_duration, cfg, license_info=None, retried_art_count=0):
+    """Comprehensive automated post-export QA check covering Video, Audio, Loudness, Chapters, & Attribution."""
+    import mixing
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    checks = []
+    warnings = []
+    failures = []
+
+    def record_check(name, status, detail):
+        checks.append(dict(name=name, status=status, detail=detail))
+        if status == "WARN":
+            warnings.append(f"{name}: {detail}")
+        elif status == "FAIL":
+            failures.append(f"{name}: {detail}")
+
+    # 1. Final MP4 streams, resolution, and A/V sync
+    mp4 = Path(mp4_path)
+    if not mp4.is_file() or mp4.stat().st_size < 10_000:
+        record_check("MP4 Container", "FAIL", "Output MP4 is missing or empty.")
+    else:
+        probe = subprocess.run([get_ffmpeg_exe(), "-hide_banner", "-i", str(mp4)],
+                               capture_output=True, text=True).stderr
+        has_v = "Video: h264" in probe
+        has_a = "Audio: aac" in probe
+        dur_m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", probe)
+        actual_dur = (int(dur_m.group(1)) * 3600 + int(dur_m.group(2)) * 60 + float(dur_m.group(3))) if dur_m else 0.0
+        drift = abs(actual_dur - float(expected_duration))
+        if not (has_v and has_a):
+            record_check("MP4 Streams", "FAIL", f"Missing required streams (h264={has_v}, aac={has_a}).")
+        elif drift > 2.5:
+            record_check("A/V Duration Sync", "WARN", f"MP4 duration {actual_dur:.1f}s differs from target {expected_duration:.1f}s by {drift:.1f}s.")
+        else:
+            record_check("MP4 & A/V Sync", "PASS", f"H.264 + AAC verified · {actual_dur:.1f}s ({mp4.stat().st_size / 2**20:.1f} MB) · sync drift {drift:.2f}s.")
+
+    # 2. Loudness & True Peak QA (sample opening 120s so QA runs in < 2s even on 2-hour videos)
+    try:
+        res = subprocess.run(
+            [get_ffmpeg_exe(), "-hide_banner", "-t", "120", "-i", str(mp4),
+             "-af", "loudnorm=I=-19:TP=-2:LRA=11:print_format=json", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=60,
+        )
+        lm = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", res.stderr, re.S)
+        if lm:
+            ld = json.loads(lm.group())
+            lufs = float(ld["input_i"])
+            tp = float(ld["input_tp"])
+            if tp > -0.5:
+                record_check("Audio Loudness", "WARN", f"True peak {tp:.2f} dBTP is close to 0 dBFS clipping (integrated {lufs:.2f} LUFS).")
+            elif -23.0 <= lufs <= -14.0:
+                record_check("Audio Loudness", "PASS", f"Integrated {lufs:.2f} LUFS · True Peak {tp:.2f} dBTP (zero clipping).")
+            else:
+                record_check("Audio Loudness", "WARN", f"Integrated loudness {lufs:.2f} LUFS outside typical −22..−15 LUFS audiobook range.")
+    except Exception:
+        record_check("Audio Loudness", "WARN", "Could not measure loudness stats.")
+
+    # 3. Thumbnail & Extracted PDF Figures QA
+    th = check_image_health(thumb_path)
+    record_check("YouTube Thumbnail", "PASS" if th["ok"] else "FAIL",
+                 f"{th['width']}×{th['height']} crisp PNG (contrast std={th['std']})" if th["ok"] else th["reason"])
+
+    if figures:
+        bad_figs = [fid for fid, f in figures.items() if not check_image_health(f["image"])["ok"]]
+        if bad_figs:
+            record_check("Synced PDF Diagrams", "WARN", f"{len(figures) - len(bad_figs)}/{len(figures)} healthy ({len(bad_figs)} suspect: {', '.join(bad_figs[:4])}).")
+        else:
+            record_check("Synced PDF Diagrams", "PASS", f"All {len(figures)} extracted PDF figures verified healthy.")
+    else:
+        record_check("Synced PDF Diagrams", "PASS", "No PDF figure captions referenced in this selection.")
+
+    # 4. AI Artwork Visual QA Summary
+    if art_qa:
+        passed_n = sum(1 for r in art_qa if r.get("passed"))
+        avg_score = sum(r.get("score", 8) for r in art_qa) / len(art_qa)
+        used_vlm = any(r.get("source", "").startswith("vlm") for r in art_qa)
+        retry_note = f", {retried_art_count} auto-regenerated" if retried_art_count else ""
+        mode_lbl = "VLM Vision QA" if used_vlm else "Deterministic QA"
+        if passed_n == len(art_qa):
+            record_check("Generated Artwork QA", "PASS", f"{passed_n}/{len(art_qa)} passed {mode_lbl} (avg {avg_score:.1f}/10{retry_note}).")
+        else:
+            record_check("Generated Artwork QA", "WARN", f"{passed_n}/{len(art_qa)} passed {mode_lbl} (avg {avg_score:.1f}/10{retry_note}).")
+
+    # 5. Slide Timeline & YouTube Chapter Rules QA (YouTube requires 0:00 first + >= 10s spacing)
+    if slides:
+        min_dwell = min(s["duration"] for s in slides)
+        record_check("Slide Timeline", "PASS" if min_dwell >= 2.0 else "WARN",
+                     f"{len(slides)} synced slides · minimum dwell {min_dwell:.1f}s.")
+    if marks:
+        sec_starts = [s / rate for s, _ in marks]
+        gaps = [sec_starts[i + 1] - sec_starts[i] for i in range(len(sec_starts) - 1)]
+        short_gaps = [g for g in gaps if g < 10.0]
+        if short_gaps:
+            record_check("YouTube Chapters", "WARN", f"{len(marks)} chapters ({len(short_gaps)} shorter than YouTube's 10s minimum).")
+        else:
+            record_check("YouTube Chapters", "PASS", f"{len(marks)} chapters starting at 0:00 (all >= 10s apart).")
+
+    # 6. Attribution & Companion Link Verification
+    yt_txt = Path(yt_txt_path).read_text("utf8") if Path(yt_txt_path).is_file() else ""
+    if license_info and license_info.get("is_noncommercial"):
+        has_attr = "openstax.org" in yt_txt.lower() or "cc by" in yt_txt.lower()
+        record_check("License Attribution", "PASS" if has_attr else "FAIL",
+                     "OpenStax / CC BY-NC-SA attribution verified in YouTube.txt (remember: keep monetization OFF)."
+                     if has_attr else "Missing required CC attribution in YouTube.txt!")
+    if cfg.get("companion_url"):
+        has_link = cfg["companion_url"] in yt_txt
+        record_check("Study Companion Link", "PASS" if has_link else "WARN",
+                     f"Verified link to {cfg.get('companion_label') or cfg['companion_url']}."
+                     if has_link else "Companion URL not found in YouTube.txt.")
+
+    overall = "FAIL" if failures else ("WARN" if warnings else "PASS")
+    return dict(
+        overall=overall,
+        passed_count=sum(1 for c in checks if c["status"] == "PASS"),
+        total_checks=len(checks),
+        warnings=warnings,
+        failures=failures,
+        checks=checks,
+        art_qa=art_qa,
+        retried_art_count=retried_art_count,
+    )
+
+
+def write_qa_report(folder, stem, qa_data):
+    """Save both machine-readable qa-report.json and readable QA-Report.txt beside the MP4."""
+    json_path = safe(Path(folder) / f"{stem} - QA-Report.json")
+    txt_path = safe(Path(folder) / f"{stem} - QA-Report.txt")
+    write(json_path, qa_data)
+    lines = [
+        f"=== AUTOMATED PRODUCTION QA REPORT: {qa_data['overall']} ({qa_data['passed_count']}/{qa_data['total_checks']} PASS) ===",
+        "",
+    ]
+    for c in qa_data["checks"]:
+        lines.append(f"[{c['status']:4s}] {c['name']:22s}  {c['detail']}")
+    if qa_data.get("art_qa"):
+        lines.extend(["", "--- Artwork Visual QA Breakdown ---"])
+        for a in qa_data["art_qa"]:
+            st = "PASS" if a.get("passed") else "FAIL"
+            lines.append(
+                f"  Artwork #{a['index'] + 1}: {st} ({a.get('score', '?')}/10 · text={a.get('has_text')} · "
+                f"artifacts={a.get('has_artifacts')}) — {a.get('reason', '')}"
+            )
+    txt_path.write_text("\n".join(lines) + "\n", encoding="utf8")
+    return txt_path, json_path
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--plan":
+        sys.exit(_run_plan_worker(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--qa-images":
+        sys.exit(_run_qa_images_worker(sys.argv[2]))

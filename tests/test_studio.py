@@ -1483,12 +1483,21 @@ class StorageOnboardingAndModelManagerTests(unittest.TestCase):
         def fake_urlopen(req, timeout=45):
             rng = req.get_header("Range")
             if rng and rng.startswith("bytes="):
-                start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                bounds = rng.split("=", 1)[1].split("-", 1)
+                start = int(bounds[0])
+                end = int(bounds[1]) if bounds[1] else len(payload) - 1
                 if start >= len(payload):
                     raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
-                chunk = payload[start:]
-                range_hits.append(start)
-                return FakeResponse(chunk, 206, {"Content-Length": str(len(chunk))})
+                end = min(end, len(payload) - 1)
+                chunk = payload[start:end + 1]
+                range_hits.append((start, end))
+                return FakeResponse(
+                    chunk, 206,
+                    {
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+                    },
+                )
             return FakeResponse(payload, 200, {"Content-Length": str(len(payload))})
 
         url = "https://models.local.test/model.bin"
@@ -1510,7 +1519,17 @@ class StorageOnboardingAndModelManagerTests(unittest.TestCase):
             written2 = model_manager.download_file_resumable(url, target2, expected_sha256=expected_sha)
             self.assertEqual(written2, len(payload))
             self.assertEqual(target2.read_bytes(), payload)
-            self.assertIn(partial_len, range_hits)
+            self.assertIn(partial_len, [s for s, _ in range_hits])
+
+            # 2b. Parallel multi-stream Range download + SHA-256 verification
+            target_par = models_root / "parallel" / "model.bin"
+            written_par = model_manager.download_file_resumable(
+                url, target_par, expected_sha256=expected_sha,
+                min_parallel_bytes=64 * 1024, workers=4,
+            )
+            self.assertEqual(written_par, len(payload))
+            self.assertEqual(target_par.read_bytes(), payload)
+            self.assertFalse(target_par.with_suffix(".bin.part.meta").exists())
 
             # 3. SHA-256 mismatch rejects and deletes corrupt .part
             target3 = models_root / "badsha" / "model.bin"
@@ -1709,6 +1728,11 @@ class YouTubeVideoTests(unittest.TestCase):
         self.assertTrue(mp4.is_file() and mp4.stat().st_size > 20_000)
         self.assertTrue(thumb.is_file() and thumb.stat().st_size > 5_000)
         self.assertTrue(yt_txt.is_file())
+        self.assertIn(res_vid["qa_overall"], ("PASS", "WARN"))
+        self.assertGreaterEqual(res_vid["qa_total"], 5)
+        qa_txt = Path(res_vid["videos"][0]["qa_report"])
+        self.assertTrue(qa_txt.is_file())
+        self.assertIn("AUTOMATED PRODUCTION QA REPORT", qa_txt.read_text("utf8"))
         desc = yt_txt.read_text("utf8")
         self.assertIn("Osteon Study Companion", desc)
         self.assertIn("openstax.org", desc)
@@ -1777,6 +1801,58 @@ class YouTubeVideoTests(unittest.TestCase):
             self.assertFalse((im / "diffusion_models" / "flux-2-klein-4b.safetensors").exists())
             self.assertTrue((im / "text_encoders" / "qwen_3_4b_fp8_mixed.safetensors").is_file())
             self.assertIn("z_image_turbo", video.discover_image_models())
+        finally:
+            storage.MODELS_DIR = orig_models
+            (DATA / "music.json").unlink(missing_ok=True)
+
+    def test_director_json_parsing_discovery_image_health_and_qa_report(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage
+        import director
+        import storage
+
+        # 1. Robust JSON extraction with think tags & markdown fences
+        raw = '<think>planning scene</think>\n```json\n{"art_prompt": "glowing neurons", "focus_title": "Neural Tube", "study_bullets": ["• Ectoderm folds inward.", "Neural crest forms PNS."]}\n```'
+        parsed = director._extract_json_block(raw)
+        self.assertEqual(parsed["focus_title"], "Neural Tube")
+        bullets = director._sanitize_bullets(parsed["study_bullets"])
+        self.assertEqual(bullets, ["Ectoderm folds inward.", "Neural crest forms PNS."])
+        san = director._sanitize_prompt(parsed["art_prompt"], "dark")
+        self.assertIn("no text", san.lower())
+
+        # 2. Image health check catches flat/blank images and passes rich images
+        base = storage.directory(DATA / "test-director")
+        blank = base / "blank.png"
+        q_blank = QImage(320, 180, QImage.Format_RGB32)
+        q_blank.fill(Qt.black)
+        q_blank.save(str(blank), "PNG")
+        self.assertFalse(director.check_image_health(blank)["ok"])
+
+        rich = base / "rich.png"
+        from PySide6.QtGui import QColor
+        q_rich = QImage(320, 180, QImage.Format_RGB32)
+        for x in range(320):
+            for y in range(180):
+                q_rich.setPixelColor(x, y, QColor((x * 3) % 256, (y * 5) % 256, (x + y) % 256))
+        q_rich.save(str(rich), "PNG")
+        self.assertTrue(director.check_image_health(rich)["ok"])
+
+        # 3. Director LLM discovery under storage.MODELS_DIR/llm/Qwen3-VL-4B-Instruct
+        fake_comfy = base / "FakeComfy"
+        (fake_comfy / "python_embeded").mkdir(parents=True, exist_ok=True)
+        (fake_comfy / "python_embeded" / "python.exe").write_bytes(b"")
+        mroot = base / "Models"
+        qvl = mroot / "llm" / "Qwen3-VL-4B-Instruct"
+        qvl.mkdir(parents=True, exist_ok=True)
+        (qvl / "config.json").write_text("{}", encoding="utf8")
+        (qvl / "model-00001-of-00002.safetensors").write_bytes(b"weights")
+        orig_models = storage.MODELS_DIR
+        try:
+            storage.MODELS_DIR = mroot
+            write(DATA / "music.json", {"portable": str(fake_comfy)})
+            found = director.discover_director_llm()
+            self.assertIsNotNone(found)
+            self.assertEqual(found["id"], "qwen3_vl_4b")
         finally:
             storage.MODELS_DIR = orig_models
             (DATA / "music.json").unlink(missing_ok=True)
