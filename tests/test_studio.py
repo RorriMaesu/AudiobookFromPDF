@@ -2557,6 +2557,35 @@ class YouTubeVideoTests(unittest.TestCase):
                 self.assertIn("YouTube daily upload limit reached", win.status.text())
         win.close()
 
+    def test_fast_encode_filtergraph_and_nvenc_probe(self):
+        import video
+
+        cfg_wave = video.defaults({"video": {"show_waveform": True, "live_captions": True, "fps": 24}})
+        fake_ass = Path(DATA) / "temp" / "enc_test.ass"
+        fake_ass.parent.mkdir(parents=True, exist_ok=True)
+        fake_ass.write_text("[Script Info]\n", encoding="utf8")
+
+        cmd_w, out_fps_w = video._build_encode_command(
+            "ffmpeg", Path("slides.ffconcat"), Path("a.mp3"), fake_ass, Path("out.mp4"),
+            cfg_wave, 1920, 1080, 60.0, use_nvenc=False,
+        )
+        self.assertEqual(out_fps_w, 12)
+        self.assertIn("-tune", cmd_w)
+        self.assertIn("stillimage", cmd_w)
+        fc_w = cmd_w[cmd_w.index("-filter_complex") + 1]
+        self.assertIn("fps=4,format=yuv420p,ass=", fc_w)
+        self.assertIn("[2:a]showwaves=", fc_w)
+
+        cfg_nowave = video.defaults({"video": {"show_waveform": False, "live_captions": True}})
+        cmd_nw, out_fps_nw = video._build_encode_command(
+            "ffmpeg", Path("slides.ffconcat"), Path("a.mp3"), fake_ass, Path("out.mp4"),
+            cfg_nowave, 1920, 1080, 60.0, use_nvenc=True,
+        )
+        self.assertEqual(out_fps_nw, 4)
+        self.assertIn("h264_nvenc", cmd_nw)
+        # Missing binary never crashes detect_hw_encoder
+        self.assertIsNone(video.detect_hw_encoder("nonexistent_ffmpeg_binary_xyz"))
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.
