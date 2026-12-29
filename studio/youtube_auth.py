@@ -148,6 +148,54 @@ def import_client_secret(source):
     return clean
 
 
+def import_client_id_and_secret(client_id, client_secret):
+    """Validate and DPAPI-encrypt a Desktop OAuth Client ID + Secret pasted manually."""
+    cid = str(client_id or "").strip()
+    sec = str(client_secret or "").strip()
+    if not cid or ".apps.googleusercontent.com" not in cid:
+        raise StudioError("Please paste a valid Google OAuth Client ID ending in .apps.googleusercontent.com.")
+    if len(sec) < 8:
+        raise StudioError("Please paste the matching Client Secret from Google Cloud Console.")
+    return import_client_secret({
+        "installed": {
+            "client_id": cid,
+            "client_secret": sec,
+            "auth_uri": AUTH_URI,
+            "token_uri": TOKEN_URI,
+        }
+    })
+
+
+def find_latest_downloaded_client_json(search_dirs=None, max_age_seconds=3600):
+    """Auto-detect a freshly downloaded Google Desktop OAuth JSON in the user's Downloads folder."""
+    dirs = list(search_dirs) if search_dirs is not None else [
+        Path.home() / "Downloads",
+        Path.home() / "Desktop",
+    ]
+    now = time.time()
+    best = None
+    best_mtime = 0.0
+    for d in dirs:
+        p = Path(d)
+        if not p.is_dir():
+            continue
+        for cand in p.glob("client_secret*.json"):
+            try:
+                st = cand.stat()
+                if st.st_size < 40 or st.st_size > 16384:
+                    continue
+                if max_age_seconds and (now - st.st_mtime) > max_age_seconds:
+                    continue
+                raw = json.loads(cand.read_text("utf8"))
+                if "installed" in raw and ".apps.googleusercontent.com" in str(raw["installed"].get("client_id", "")):
+                    if st.st_mtime > best_mtime:
+                        best = cand
+                        best_mtime = st.st_mtime
+            except Exception:
+                continue
+    return best
+
+
 def load_oauth_client():
     """Return active Desktop OAuth client dict (custom imported JSON, env override, or built-in)."""
     env_file = os.environ.get("AUDIOBOOK_YOUTUBE_CLIENT", "").strip()

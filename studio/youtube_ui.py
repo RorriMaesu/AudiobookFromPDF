@@ -1,12 +1,12 @@
 """YouTube Channel Sign-In, AI Metadata Editor, 4-Card Vision Thumbnail Picker & Publisher Tab."""
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 import storage
@@ -50,86 +50,365 @@ class _PlaylistsThread(QThread):
             self.loaded.emit([], str(exc))
 
 
+def _copy_with_feedback(btn, text):
+    QGuiApplication.clipboard().setText(text)
+    orig = btn.text()
+    btn.setText("Copied!")
+    QTimer.singleShot(1400, lambda: btn.setText(orig))
+
+
 class OAuthGuideDialog(QDialog):
-    """Guided 60-second Google Cloud Desktop OAuth setup dialog for personal/creator channels."""
+    """Non-technical 5-step interactive YouTube setup wizard with deep links & Downloads auto-detect."""
+
+    _STEPS = (
+        "1. Free Project",
+        "2. Enable API",
+        "3. Channel Email",
+        "4. Key File",
+        "5. Connect",
+    )
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.imported = False
-        self.setWindowTitle("YouTube OAuth Client Setup")
-        self.resize(620, 440)
+        self.start_sign_in_after = False
+        self._detected_json = None
+        self.setAcceptDrops(True)
+        self.setWindowTitle("Guided YouTube Channel Setup")
+        self.resize(780, 580)
+        self.setMinimumSize(720, 530)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
         outer.setSpacing(10)
-        outer.addLayout(line(label("Connect Google OAuth Desktop Client", "Large"), None, label("DPAPI ENCRYPTED", "Tag")))
+        outer.addLayout(line(label("Set up YouTube publishing (2 minutes)", "Large"), None, label("100% FREE · DPAPI ENCRYPTED", "Tag")))
 
-        card, c = paper(14)
-        steps = label(
-            "1. Open Google Cloud Console → Create (or pick) a free project.\n"
-            "2. Enable 'YouTube Data API v3' under APIs & Services → Library.\n"
-            "3. Configure OAuth Consent Screen (External → add your Google email under Test Users).\n"
-            "4. Go to Credentials → Create Credentials → OAuth Client ID → Application type: Desktop app → Download JSON.\n"
-            "5. Click 'Import client_secret.json…' below. Your secret & tokens are encrypted with Windows DPAPI."
+        # Clickable 5-step progress pill bar
+        pills = QHBoxLayout()
+        pills.setSpacing(6)
+        self.step_btns = []
+        for idx, title in enumerate(self._STEPS):
+            b = button(title, lambda _=False, i=idx: self.go_step(i))
+            b.setCheckable(True)
+            self.step_btns.append(b)
+            pills.addWidget(b)
+        outer.addLayout(pills)
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._build_step1_project())
+        self.pages.addWidget(self._build_step2_api())
+        self.pages.addWidget(self._build_step3_audience())
+        self.pages.addWidget(self._build_step4_import())
+        self.pages.addWidget(self._build_step5_ready())
+        outer.addWidget(self.pages, 1)
+
+        # Global client status strip
+        self.client_status = label("", "Mint")
+        self.client_status.setWordWrap(True)
+        outer.addWidget(self.client_status)
+
+        # Footer navigation
+        self.back_btn = button("← Back", lambda: self.go_step(self.pages.currentIndex() - 1))
+        self.next_btn = button("Next step →", lambda: self.go_step(self.pages.currentIndex() + 1), "Primary")
+        self.connect_btn = button("Sign in with YouTube →", self._finish_and_sign_in, "Primary")
+        self.connect_btn.hide()
+        self.done_btn = button("Done", self.accept)
+        outer.addLayout(line(self.back_btn, None, self.done_btn, self.next_btn, self.connect_btn))
+
+        # Background watcher automatically spots client_secret*.json as soon as user downloads it!
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(1500)
+        self._watch_timer.timeout.connect(self._scan_downloads)
+        self._watch_timer.start()
+
+        self._refresh_client_status()
+        self._scan_downloads()
+        # Start on Step 5 if already configured, else Step 1
+        self.go_step(4 if youtube_auth.load_oauth_client() else 0)
+
+    def _build_step1_project(self):
+        card, c = paper(16)
+        c.addWidget(label("Step 1 of 5  ·  Create a free Google Cloud project", "Title"))
+        intro = label(
+            "Google requires each creator to have a free personal YouTube API key so AudiobookFromPDF can "
+            "upload directly from your PC without monthly subscriptions or middleman servers.\n\n"
+            "• Click the button below to open Google's New Project page (sign in with any Google account).\n"
+            "• Type AudiobookFromPDF as the Project Name and click Create.\n"
+            "• Wait ~10 seconds until the top bar switches to AudiobookFromPDF."
         )
-        steps.setWordWrap(True)
-        c.addWidget(steps)
+        intro.setWordWrap(True)
+        c.addWidget(intro)
 
-        note = label(
-            "Note: New unverified Google Cloud projects upload videos as Private until you complete Google's free "
-            "YouTube API Compliance Audit. AudiobookFromPDF still uploads your full MP4, AI thumbnail, chapters, "
-            "captions, and playlist automatically and gives you a 1-click YouTube Studio link.",
+        copy_name = button("Copy 'AudiobookFromPDF'", lambda: _copy_with_feedback(copy_name, "AudiobookFromPDF"), "Quiet")
+        open_proj = button(
+            "Open Google 'New Project' Page ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/projectcreate")),
+            "Primary",
+        )
+        c.addLayout(line(open_proj, copy_name, None))
+
+        tip = label(
+            "Good to know: YouTube Data API v3 is 100% free (there are no paid charges). "
+            "If Google asks you to pick a billing account because you already have one, you can select it to create the "
+            "project and optionally unlink billing afterward.",
             "Hint",
         )
-        note.setWordWrap(True)
-        c.addWidget(note)
+        tip.setWordWrap(True)
+        c.addWidget(tip)
+        c.addStretch()
+        return card
 
-        self.client_status = label("", "Mint")
-        self._refresh_client_status()
-        c.addWidget(self.client_status)
+    def _build_step2_api(self):
+        card, c = paper(16)
+        c.addWidget(label("Step 2 of 5  ·  Turn on YouTube Data API v3", "Title"))
+        intro = label(
+            "Now give your new AudiobookFromPDF project permission to talk to YouTube:\n\n"
+            "1. Click the button below to open the YouTube Data API v3 page.\n"
+            "2. Check the top-left dropdown to confirm AudiobookFromPDF is selected.\n"
+            "3. Click the blue Enable button and wait a few seconds until it finishes."
+        )
+        intro.setWordWrap(True)
+        c.addWidget(intro)
 
-        open_console = button(
-            "Open Google Cloud Console ↗",
-            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/apis/credentials")),
+        open_api = button(
+            "Open YouTube Data API v3 Page ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/apis/library/youtube.googleapis.com")),
+            "Primary",
+        )
+        c.addLayout(line(open_api, None))
+        c.addStretch()
+        return card
+
+    def _build_step3_audience(self):
+        card, c = paper(16)
+        c.addWidget(label("Step 3 of 5  ·  Add your YouTube channel's email", "Title"))
+        intro = label(
+            "Tell Google which email address is allowed to upload through your private key:\n\n"
+            "1. Click 'Open Google Auth Setup' → click Get Started.\n"
+            "2. Set App name to AudiobookFromPDF, pick External audience, enter your email, agree to policy, and click Create.\n"
+            "3. Click 'Open Test Users Page' → under Test users, click + Add users and add the EXACT Gmail address "
+            "that owns your YouTube channel (especially important if your channel uses a different Gmail!) → click Save."
+        )
+        intro.setWordWrap(True)
+        c.addWidget(intro)
+
+        copy_app = button("Copy 'AudiobookFromPDF'", lambda: _copy_with_feedback(copy_app, "AudiobookFromPDF"), "Quiet")
+        open_auth = button(
+            "1. Open Google Auth Setup ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/auth/overview")),
+            "Primary",
+        )
+        open_aud = button(
+            "2. Open Test Users Page ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/auth/audience")),
             "Quiet",
         )
-        import_btn = button("Import client_secret.json…", self._import_json, "Primary")
-        clear_btn = button("Clear saved client", self._clear_client)
-        c.addLayout(line(open_console, import_btn, None, clear_btn))
-        outer.addWidget(card)
-        outer.addStretch()
-        outer.addLayout(line(None, button("Done", self.accept, "Primary")))
+        c.addLayout(line(open_auth, open_aud, copy_app, None))
+
+        tip = label(
+            "Why this matters: While your personal project is in 'Testing' mode, Google blocks any Gmail address that "
+            "isn't listed under Test users. Adding your YouTube channel's Gmail here prevents 'Error 403: access_denied'.",
+            "Hint",
+        )
+        tip.setWordWrap(True)
+        c.addWidget(tip)
+        c.addStretch()
+        return card
+
+    def _build_step4_import(self):
+        card, c = paper(14)
+        c.addWidget(label("Step 4 of 5  ·  Download & auto-import your Desktop key", "Title"))
+        intro = label(
+            "1. Click 'Open Clients Page' → click + Create client → Application type: Desktop app → Name: AudiobookFromPDF Desktop → Create.\n"
+            "2. Click Download JSON right away in the popup! (Tip: Google hides secrets once you close the popup; if you missed it, click the client → (i) Additional information → + Add secret → Download JSON.)\n"
+            "3. Come right back here — AudiobookFromPDF automatically watches your Downloads folder, or drop the file onto this window."
+        )
+        intro.setWordWrap(True)
+        c.addWidget(intro)
+
+        open_cl = button(
+            "Open Clients Page ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://console.cloud.google.com/auth/clients")),
+            "Primary",
+        )
+        copy_cl = button("Copy 'AudiobookFromPDF Desktop'", lambda: _copy_with_feedback(copy_cl, "AudiobookFromPDF Desktop"), "Quiet")
+        c.addLayout(line(open_cl, copy_cl, None))
+
+        # Auto-detect banner for Downloads folder
+        self.detect_box = QFrame()
+        self.detect_box.setObjectName("DetectBox")
+        self.detect_box.setStyleSheet(
+            "QFrame#DetectBox { background: #ECFDF5; border: 1px solid #6EE7B7; border-radius: 10px; }"
+        )
+        dl_lay = QVBoxLayout(self.detect_box)
+        dl_lay.setContentsMargins(12, 10, 12, 10)
+        dl_lay.setSpacing(6)
+        self.detect_lbl = label("", "Mint")
+        self.detect_lbl.setWordWrap(True)
+        self.delete_plain = QCheckBox("Delete plaintext file from Downloads after encrypting")
+        self.delete_plain.setChecked(True)
+        self.auto_import_btn = button("✦ Import && Encrypt Now", self._import_detected, "Primary")
+        dl_lay.addWidget(self.detect_lbl)
+        dl_lay.addLayout(line(self.delete_plain, None, self.auto_import_btn))
+        self.detect_box.hide()
+        c.addWidget(self.detect_box)
+
+        browse_btn = button("Browse JSON…", self._import_json, "Quiet")
+        rescan_btn = button("Scan Downloads", self._scan_downloads, "Quiet")
+        self.paste_toggle = button("Paste ID && Secret ▾", self._toggle_paste_box, "Quiet")
+        clear_btn = button("Clear key", self._clear_client)
+        c.addLayout(line(browse_btn, rescan_btn, self.paste_toggle, None, clear_btn))
+
+        # Optional manual paste fallback
+        self.paste_box = QWidget()
+        pl = QGridLayout(self.paste_box)
+        pl.setContentsMargins(0, 4, 0, 0)
+        pl.setHorizontalSpacing(8)
+        pl.setVerticalSpacing(6)
+        self.cid_input = QLineEdit()
+        self.cid_input.setPlaceholderText("123456789-xxxx.apps.googleusercontent.com")
+        self.csec_input = QLineEdit()
+        self.csec_input.setPlaceholderText("GOCSPX-…")
+        self.csec_input.setEchoMode(QLineEdit.Password)
+        save_paste = button("Save && Encrypt", self._save_pasted, "Primary")
+        pl.addWidget(label("Client ID"), 0, 0)
+        pl.addWidget(self.cid_input, 0, 1)
+        pl.addWidget(label("Client Secret"), 1, 0)
+        pl.addLayout(line((self.csec_input, 1), save_paste), 1, 1)
+        pl.setColumnStretch(1, 1)
+        self.paste_box.hide()
+        c.addWidget(self.paste_box)
+        c.addStretch()
+        return card
+
+    def _build_step5_ready(self):
+        card, c = paper(16)
+        c.addWidget(label("Step 5 of 5  ·  Quick YouTube Studio check & Sign In", "Title"))
+        intro = label(
+            "You're ready to sign in! Before uploading your first full-length chapter, keep two YouTube rules in mind:\n\n"
+            "1. Videos over 15 minutes & Custom AI Thumbnails: Make sure your YouTube channel has completed "
+            "YouTube's free one-time phone verification under YouTube Studio → Settings → Channel → Feature eligibility → Intermediate features.\n\n"
+            "2. Private vs Public uploads: New personal Google Cloud projects upload videos as Private at first "
+            "(with your full 1080p video, AI thumbnail, title, description, chapters, captions & playlist attached!). "
+            "You can flip Private → Public in 1 click inside YouTube Studio, or submit Google's free YouTube API Audit "
+            "whenever you want 100% hands-free Public publishing."
+        )
+        intro.setWordWrap(True)
+        c.addWidget(intro)
+
+        yt_studio = button(
+            "Open YouTube Studio ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://studio.youtube.com/")),
+            "Quiet",
+        )
+        audit_info = button(
+            "Free YouTube Audit Info ↗",
+            lambda: QDesktopServices.openUrl(QUrl("https://support.google.com/youtube/contact/yt_api_form")),
+            "Quiet",
+        )
+        c.addLayout(line(yt_studio, audit_info, None))
+        c.addStretch()
+        return card
+
+    def go_step(self, index):
+        idx = max(0, min(self.pages.count() - 1, int(index)))
+        self.pages.setCurrentIndex(idx)
+        for i, b in enumerate(self.step_btns):
+            b.blockSignals(True)
+            b.setChecked(i == idx)
+            b.blockSignals(False)
+        self.back_btn.setEnabled(idx > 0)
+        is_last = idx == self.pages.count() - 1
+        self.next_btn.setVisible(not is_last)
+        has_client = bool(youtube_auth.load_oauth_client())
+        self.connect_btn.setVisible(is_last and has_client)
+        self.done_btn.setVisible(not (is_last and has_client))
+
+    def _toggle_paste_box(self):
+        show = self.paste_box.isHidden()
+        self.paste_box.setVisible(show)
+        self.paste_toggle.setText("Hide paste ▴" if show else "Paste ID && Secret ▾")
+
+    def _scan_downloads(self):
+        found = youtube_auth.find_latest_downloaded_client_json()
+        self._detected_json = found
+        if found:
+            self.detect_lbl.setText(f"✦  Auto-detected in {found.parent.name}: {found.name}")
+            self.detect_box.show()
+        else:
+            self.detect_box.hide()
+
+    def _import_path(self, path, delete_source=False):
+        try:
+            youtube_auth.import_client_secret(path)
+            if delete_source:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.imported = True
+            self._refresh_client_status()
+            self._scan_downloads()
+            self.go_step(4)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not import OAuth JSON", str(exc))
+
+    def _import_detected(self):
+        if self._detected_json and Path(self._detected_json).is_file():
+            self._import_path(self._detected_json, delete_source=self.delete_plain.isChecked())
+
+    def _import_json(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Google OAuth Desktop client JSON", str(Path.home() / "Downloads"), "JSON files (*.json)"
+        )
+        if path:
+            self._import_path(path, delete_source=False)
+
+    def _save_pasted(self):
+        try:
+            youtube_auth.import_client_id_and_secret(self.cid_input.text(), self.csec_input.text())
+            self.cid_input.clear()
+            self.csec_input.clear()
+            self.imported = True
+            self._refresh_client_status()
+            self.go_step(4)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not save Client ID & Secret", str(exc))
+
+    def _clear_client(self):
+        youtube_auth.clear_custom_client()
+        self._refresh_client_status()
 
     def _refresh_client_status(self):
         cl = youtube_auth.load_oauth_client()
         if cl:
             self.client_status.setObjectName("Mint")
-            self.client_status.setText(f"●  Desktop OAuth client configured ({cl.get('source', 'custom')}: {cl['client_id'][:22]}…)")
+            self.client_status.setText(f"●  Desktop OAuth key encrypted with Windows DPAPI ({cl['client_id'][:26]}…)")
         else:
             self.client_status.setObjectName("Hint")
-            self.client_status.setText("○  No OAuth client imported yet.")
+            self.client_status.setText("○  Waiting for Desktop OAuth key file (Step 4 — drag & drop or auto-detect from Downloads).")
         self.client_status.style().polish(self.client_status)
+        self.go_step(self.pages.currentIndex())
 
-    def _import_json(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select Google OAuth Desktop client JSON", "", "JSON files (*.json)"
-        )
-        if not path:
-            return
-        try:
-            youtube_auth.import_client_secret(path)
-            self.imported = True
-            self._refresh_client_status()
-            QMessageBox.information(
-                self, "OAuth client saved",
-                "Your Google Desktop OAuth client was encrypted and saved. Click 'Sign in with YouTube' to connect your channel.",
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, "Could not import OAuth JSON", str(exc))
+    def _finish_and_sign_in(self):
+        self.start_sign_in_after = True
+        self.accept()
 
-    def _clear_client(self):
-        youtube_auth.clear_custom_client()
-        self._refresh_client_status()
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and any(u.toLocalFile().lower().endswith(".json") for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        for u in event.mimeData().urls():
+            p = u.toLocalFile()
+            if p.lower().endswith(".json"):
+                self._import_path(p, delete_source=False)
+                break
+
+    def closeEvent(self, event):
+        self._watch_timer.stop()
+        super().closeEvent(event)
 
 
 class _ThumbCard(QFrame):
@@ -234,7 +513,7 @@ class ChannelPublishTab(QWidget):
         info_col.addWidget(self.channel_title)
         info_col.addWidget(self.channel_sub)
 
-        self.oauth_btn = button("OAuth setup…", self._open_oauth_guide, "Quiet")
+        self.oauth_btn = button("Guided setup…", self._open_oauth_guide, "Quiet")
         self.signin_btn = button("Sign in with YouTube", self._start_sign_in, "Primary")
         self.signout_btn = button("Sign out", self._sign_out)
         self.signout_btn.hide()
@@ -437,7 +716,7 @@ class ChannelPublishTab(QWidget):
             if cl:
                 self.channel_sub.setText("OAuth client ready — click 'Sign in with YouTube' to connect your channel.")
             else:
-                self.channel_sub.setText("Click 'OAuth setup…' to import your free Google Desktop OAuth JSON, then sign in.")
+                self.channel_sub.setText("Click 'Guided setup…' (2-minute step-by-step wizard) to link your free YouTube API key.")
             self.signin_btn.setText("Sign in with YouTube")
             self.signout_btn.hide()
             self.publish_btn.setEnabled(False)
@@ -445,8 +724,11 @@ class ChannelPublishTab(QWidget):
     def _open_oauth_guide(self):
         dlg = OAuthGuideDialog(self)
         dlg.exec()
+        go_sign_in = dlg.start_sign_in_after
         dlg.deleteLater()
         self._refresh_account_ui()
+        if go_sign_in and youtube_auth.load_oauth_client():
+            self._start_sign_in()
 
     def _start_sign_in(self):
         if not youtube_auth.load_oauth_client():

@@ -1,6 +1,11 @@
 # Keep all production data outside the repository as the first line of defense.
 .work/
 .local/
+credentials/
+client_secret*.json
+*.dpapi
+youtube_uploads.json
+youtube_series.json
 data/
 models/
 voices/

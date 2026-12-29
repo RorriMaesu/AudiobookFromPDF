@@ -1944,6 +1944,32 @@ class YouTubeVideoTests(unittest.TestCase):
 
             youtube_auth.sign_out()
             self.assertIsNone(youtube_auth.connected_channel())
+
+        # 5. Manual paste import + Downloads auto-detection + 5-step OAuthGuideDialog wizard
+        import storage
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from youtube_ui import OAuthGuideDialog
+        app = QApplication.instance() or QApplication([])
+        youtube_auth.clear_custom_client()
+        dl_dir = storage.directory(DATA / "test-dl-detect")
+        fake_json = dl_dir / "client_secret_999.apps.googleusercontent.com.json"
+        fake_json.write_text(json.dumps({
+            "installed": {
+                "client_id": "999999-auto.apps.googleusercontent.com",
+                "client_secret": "GOCSPX-auto-detect-demo",
+            }
+        }), encoding="utf8")
+        detected = youtube_auth.find_latest_downloaded_client_json(search_dirs=[dl_dir])
+        self.assertEqual(detected, fake_json)
+        pasted = youtube_auth.import_client_id_and_secret("888888-paste.apps.googleusercontent.com", "GOCSPX-paste-demo")
+        self.assertEqual(pasted["client_id"], "888888-paste.apps.googleusercontent.com")
+        wiz = OAuthGuideDialog()
+        wiz.setAttribute(Qt.WA_DontShowOnScreen, True)
+        self.assertEqual(wiz.pages.count(), 5)
+        wiz.go_step(3)
+        self.assertEqual(wiz.pages.currentIndex(), 3)
+        wiz.close()
         youtube_auth.clear_custom_client()
 
     def test_youtube_ai_copywriter_thumbnail_lab_and_resumable_publisher(self):
