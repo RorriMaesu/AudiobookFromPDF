@@ -212,7 +212,10 @@ def _discover_export_artifacts(root, edition, mp4_path=None):
     track_tag = track_m.group(1) if track_m else "001"
     figures = {}
     if assets_manifest.get("sample_figure") and Path(assets_manifest["sample_figure"]).is_file():
-        figures["1"] = dict(image=assets_manifest["sample_figure"], title=assets_manifest.get("sample_figure_title", "Synced Diagram"))
+        sf = Path(assets_manifest["sample_figure"])
+        fm = re.match(r"(?:figure|fig)_(.+)", sf.stem, re.I)
+        sf_id = fm.group(1).replace("_", ".") if fm else "1"
+        figures[sf_id] = dict(image=str(sf), title=assets_manifest.get("sample_figure_title", "Synced Diagram"))
     for fig_dir in (exp_dir / "video_figures", storage.DATA / "temp" / f"video_{edition}" / f"figs_{track_tag}"):
         if fig_dir.is_dir():
             for fp in sorted(fig_dir.glob("fig_*.png")):

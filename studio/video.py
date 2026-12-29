@@ -1949,10 +1949,12 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
             seed_offsets=seed_offsets,
         )
 
-        # 4. Automatic Visual QA Gate + Self-Healing Regeneration (up to 2 automatic retries on failed images!)
+        # 4. Automatic Visual QA Gate + Self-Healing Regeneration (up to 2 automatic retries + clean fallback!)
         art_qa = []
         retried_art_count = 0
         if cfg.get("auto_qa", True):
+            best_art = list(artworks)
+            best_qa = {}
             for retry_round in range(3):
                 art_entries = [
                     dict(index=i, image=artworks[i], topic=sec_titles[i], prompt=prompts_used[i])
@@ -1963,12 +1965,27 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
                     progress=lambda d, t, m: progress(min(33, 27 + int(6 * d / max(1, t))), 100, m),
                     cancelled=cancelled,
                 )
+                for r in art_qa:
+                    i = r["index"]
+                    prev = best_qa.get(i)
+                    # Prefer passing > non-text > higher score so retries can NEVER regress quality!
+                    cur_rank = (1 if r.get("passed") else 0, 0 if r.get("has_text") else 1, float(r.get("score", 0)))
+                    prev_rank = (
+                        (1 if prev.get("passed") else 0, 0 if prev.get("has_text") else 1, float(prev.get("score", 0)))
+                        if prev else (-1, -1, -1.0)
+                    )
+                    if cur_rank > prev_rank:
+                        best_qa[i] = dict(r)
+                        best_art[i] = artworks[i]
                 failed = [r for r in art_qa if not r.get("passed")]
                 if not failed or retry_round >= 2 or not active_model:
                     break
                 for r in failed:
                     i = r["index"]
-                    if r.get("fix_prompt"):
+                    if retry_round == 1 and r.get("has_text"):
+                        # Switch to pure abstract non-symbolic editorial light prompt so diffusion cannot hallucinate labels!
+                        custom_prompts[i] = _art_prompt(f"abstract glowing glass light waves for {sec_titles[i]}", book["title"], cfg["theme"], variant=i + 2)
+                    elif r.get("fix_prompt"):
                         custom_prompts[i] = r["fix_prompt"]
                     seed_offsets[i] += 1
                     retried_art_count += 1
@@ -1980,6 +1997,21 @@ def generate_youtube_video(root, book, prefs, edition, progress=lambda d, t, m: 
                     custom_prompts=custom_prompts,
                     seed_offsets=seed_offsets,
                 )
+            # Final guarantee: keep best candidate per slot, and NEVER embed a failed/garbled-text image
+            # when a verified passing sibling artwork exists in this chapter!
+            artworks = list(best_art)
+            art_qa = [best_qa[i] for i in range(len(artworks)) if i in best_qa]
+            passing_slots = [i for i in range(len(artworks)) if best_qa.get(i, {}).get("passed") and artworks[i]]
+            if passing_slots:
+                for i in range(len(artworks)):
+                    if not best_qa.get(i, {}).get("passed"):
+                        donor = passing_slots[i % len(passing_slots)]
+                        artworks[i] = artworks[donor]
+                        best_qa[i] = dict(
+                            best_qa[donor], index=i, image=artworks[donor],
+                            reason=f"Auto-substituted verified sibling artwork #{donor + 1} after QA rejected garbled text/artifacts.",
+                        )
+                art_qa = [best_qa[i] for i in range(len(artworks)) if i in best_qa]
 
         # 5. Paint high-impact YouTube Thumbnail (1280x720)
         stem = mp3_path.stem

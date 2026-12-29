@@ -1042,8 +1042,11 @@ def summarize_chapter_tables(pdf_path, book_title, chapter_title, chapter, root=
             if pdf_path and Path(pdf_path).is_file():
                 all_pages = [p for _, g, _, _, _ in pending for p in g["pages"]]
                 if all_pages:
-                    for cg in _tables.extract_chapter_tables(pdf_path, min(all_pages), max(all_pages), crop_dir, dpi=180):
-                        cropped_by_id[cg["table_id"]] = cg.get("image", "")
+                    try:
+                        for cg in _tables.extract_chapter_tables(pdf_path, min(all_pages), max(all_pages), crop_dir, dpi=180):
+                            cropped_by_id[cg["table_id"]] = cg.get("image", "")
+                    except Exception:
+                        cropped_by_id = {}
             items = []
             for _, g, row_id, fp, ctx in pending:
                 items.append(dict(
