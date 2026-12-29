@@ -9,16 +9,17 @@ STYLE = """
 QWidget {color:#142540; font: 14px "Segoe UI"; }
 QMainWindow, QWidget#Shell, QDialog {background:#f2f5fb;}
 QFrame#Paper { background:white; border:1px solid #dce3f1; border-radius:16px; }
+QFrame#Toolbar { background:white; border:1px solid #dce3f1; border-radius:12px; }
 QLabel { background:transparent; }
-QLabel#Logo {font-size:20px; font-weight:700; letter-spacing:-0.8px;}
-QLabel#Title { font-size:18px; font-weight:700; }
-QLabel#Large {font-size:25px; font-weight:700; }
+QLabel#Logo {font-size:19px; font-weight:700; letter-spacing:-0.6px;}
+QLabel#Title { font-size:17px; font-weight:700; }
+QLabel#Large {font-size:24px; font-weight:700; }
 QLabel#Hint { color:#526582; font-size:13px; }
 QLabel#Tag { color:#604ad9; font-size:12px; font-weight:700; letter-spacing:1px; }
 QLabel#Mint { color:#087461; font-size:13px; font-weight:600; }
 QLabel#Error { color:#b5334e; font-weight:600; }
 QPushButton, QComboBox, QSpinBox { background:white; border:1px solid #d7dfee;
-    padding:7px 13px; border-radius:8px; font-weight:600; min-height:20px; }
+    padding:6px 11px; border-radius:8px; font-weight:600; min-height:20px; }
 QPushButton:hover, QComboBox:hover {background:#efefff; border-color:#ab9ff4;}
 QPushButton#Primary, QPushButton:checked {background:#6047db; color:white; border-color:#6047db; }
 QPushButton#Primary:hover, QPushButton:checked:hover {background:#4930c1;}
@@ -29,10 +30,11 @@ QComboBox {padding-right:23px;}
 QComboBox QAbstractItemView { background:white; selection-background-color:#6047db; selection-color:white; }
 QSpinBox {padding:4px; min-width:62px;}
 QListView {background:white; border:none; outline:none; padding:0; }
-QListView::item {color:#314561; padding:8px 6px; border-radius:7px;}
+QListView::item {color:#314561; padding:6px 7px; border-radius:7px;}
 QListView::item:hover {background:#f3f6fc;}
 QListView::item:selected {background:#eeecff; color:#4633bc;}
-QListView::indicator {width:17px; height:17px; }
+QListView::indicator {width:16px; height:16px; border:1px solid #899bbd; border-radius:4px; background:white; }
+QListView::indicator:checked {background:#6047db; border-color:#6047db; }
 QPlainTextEdit, QLineEdit {background:#f8f9fd; border:1px solid #dfe4f1; border-radius:8px; padding:6px;}
 QPlainTextEdit {font-size:15px;}
 QPushButton:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus, QLineEdit:focus {border:1px solid #7051f4;}
@@ -99,8 +101,8 @@ def app_icon():
 class Banner(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(113)
-        self.setMaximumHeight(140)
+        self.setMinimumHeight(88)
+        self.setMaximumHeight(98)
         self.describe("LOCAL AUDIOBOOK STUDIO", "Bring a book to life.",
                       "From PDF to chaptered audio, entirely on your computer.", "", "")
 
@@ -150,11 +152,11 @@ class Banner(QWidget):
             p.drawText(x, int(y) - 17, int(width), 34, align | Qt.AlignVCenter,
                        p.fontMetrics().elidedText(text, Qt.ElideRight, int(width)))
         tag, name, subtitle, length, detail = self.lines
-        line(tag, 26, h/2 - 33, w-300, 12, "#bdb6ff", True)
-        line(name, 25, h/2 - 1, w-310, 27, "#ffffff", True)
-        line(subtitle, 26, h/2 + 32, w-274, 14, "#e0e5ff")
+        line(tag, 24, h/2 - 26, w-270, 11, "#bdb6ff", True)
+        line(name, 23, h/2 - 1, w-280, 24, "#ffffff", True)
+        line(subtitle, 24, h/2 + 25, w-255, 13, "#e0e5ff")
         if length:
-            line("ESTIMATED AUDIO", w-242, h/2-33, 215, 12, "#dad7ff", True, True)
-            line(length, w-242, h/2-1, 215, 26, "white", True, True)
-            line(detail, w-242, h/2+32, 215, 13, "#96f4df", True, True)
+            line("ESTIMATED AUDIO", w-228, h/2 - 26, 204, 11, "#dad7ff", True, True)
+            line(length, w-228, h/2 - 1, 204, 24, "white", True, True)
+            line(detail, w-228, h/2 + 25, 204, 12, "#96f4df", True, True)
         p.end()

@@ -2586,6 +2586,41 @@ class YouTubeVideoTests(unittest.TestCase):
         # Missing binary never crashes detect_hw_encoder
         self.assertIsNone(video.detect_hw_encoder("nonexistent_ffmpeg_binary_xyz"))
 
+    def test_compact_window_zero_clipped_buttons(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QPushButton
+        from window import Studio
+
+        app = QApplication.instance() or QApplication([])
+        book_key = "c" * 64
+        root = project(book_key)
+        book = dict(
+            version=VERSION, title="Compact Window Verification Book", pages=10, structured=True, missing=[],
+            metrics={}, boundaries=[],
+            chapters=[
+                dict(title="Chapter 1 Very Long Title That Should Never Hide Status Badges",
+                     rows=[dict(id="1:0", page=1, kind="lesson", raw="Body text.", text="Body text.", words=2)]),
+            ],
+        )
+        write(root / f"book-v{VERSION}.json", book)
+        win = Studio()
+        win.setAttribute(Qt.WA_DontShowOnScreen, True)
+        win.loaded(book_key)
+        win.prefs["video"] = dict(enabled=True)
+        win.prefs["youtube_publish"] = dict(auto_publish=True)
+        win.update_video_ui()
+        win.update_music_ui()
+        win.resize(940, 660)
+        win.show()
+        app.processEvents()
+        self.assertGreaterEqual(win.logo_label.width(), win.logo_label.sizeHint().width() - 2)
+        for btn in win.findChildren(QPushButton):
+            if btn.isVisible():
+                sh = btn.sizeHint()
+                self.assertGreaterEqual(btn.width(), sh.width() - 2, f"Clipped button width: {btn.text()!r}")
+                self.assertGreaterEqual(btn.height(), sh.height() - 2, f"Clipped button height: {btn.text()!r}")
+        win.close()
+
 
 def tearDownModule():
     # Only delete this run's generated fixture directory.

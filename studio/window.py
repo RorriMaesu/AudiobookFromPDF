@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QLabel, QVBoxLayout, QHBoxLayout, QFrame, QPushButton, QComboBox,
     QSpinBox, QListWidget, QListWidgetItem, QListView, QPlainTextEdit, QStackedWidget,
     QProgressBar, QFileDialog, QMessageBox, QCheckBox, QAbstractItemView, QLineEdit, QDialog,
+    QSizePolicy,
 )
 
 from storage import ROOT, DATA, StudioError, project, read, write, safe
@@ -134,6 +135,7 @@ def button(value, handler, style=""):
     btn = QPushButton(value)
     btn.setObjectName(style)
     btn.setCursor(Qt.PointingHandCursor)
+    btn.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
     btn.clicked.connect(handler)
     return btn
 
@@ -195,8 +197,8 @@ class Studio(QMainWindow):
         self.setWindowIcon(app_icon())
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
-        self.resize(1230, 860)
-        self.setMinimumSize(1010, 700)
+        self.resize(1230, 840)
+        self.setMinimumSize(940, 660)
         self.book = self.prefs = self.current = self.busy = self.output = None
         self.stopping = False
         self.pron_dialog = None
@@ -220,8 +222,8 @@ class Studio(QMainWindow):
         shell = QWidget(objectName="Shell")
         self.setCentralWidget(shell)
         main = QVBoxLayout(shell)
-        main.setContentsMargins(23, 14, 23, 14)
-        main.setSpacing(12)
+        main.setContentsMargins(16, 10, 16, 10)
+        main.setSpacing(9)
         self.library_button = button("Library", self.show_library)
         self.library_button.hide()
         self.open_button = button("Open PDF", self.choose, "Quiet")
@@ -246,14 +248,30 @@ class Studio(QMainWindow):
         self.files = button("Files", self.reveal)
         self.files.setToolTip("Open the finished exports folder.")
         self.files.setEnabled(False)
+        self.logo_label = label("AudiobookFromPDF", "Logo")
+        self.logo_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.brand_sub = label("  /  LISTENING STUDIO", "Tag")
         self.local_tag = label("●  Local  ", "Mint")
-        main.addLayout(line(label("AudiobookFromPDF", "Logo"), self.brand_sub,
+        # Row 1: Clean Brand + Global File Navigation (never clips even at half-screen!)
+        main.addLayout(line(self.logo_label, self.brand_sub,
                             None, self.local_tag, self.library_button,
-                            self.music_button, self.video_button, self.speech_button, self.export_button,
-                            self.check_button, self.setup_button, self.tutorial_button, self.files, self.open_button, gap=5))
+                            self.setup_button, self.tutorial_button, self.files, self.open_button, gap=6))
         self.hero = Banner()
         main.addWidget(self.hero)
+        # Row 2: Dedicated Book Studio Toolbar (only visible when a book is open)
+        self.studio_bar = QFrame()
+        self.studio_bar.setObjectName("Toolbar")
+        self.music_badge = button("♪  Music off", self.music_settings, "Quiet")
+        self.music_badge.setToolTip("Configure automatic local background music and audio balancing (Ctrl+M).")
+        sbar = QHBoxLayout(self.studio_bar)
+        sbar.setContentsMargins(10, 6, 10, 6)
+        sbar.setSpacing(6)
+        for w in (self.music_button, self.video_button, self.speech_button, self.export_button, self.check_button):
+            sbar.addWidget(w)
+        sbar.addStretch()
+        sbar.addWidget(self.music_badge)
+        self.studio_bar.hide()
+        main.addWidget(self.studio_bar)
         self.stack = QStackedWidget()
         main.addWidget(self.stack, 1)
         blank, inside = paper(30)
@@ -282,26 +300,29 @@ class Studio(QMainWindow):
         content.addWidget(left, 4)
         content.addWidget(right, 6)
         self.stack.addWidget(editor)
-        self.dock, dock = paper(12)
+        self.dock, dock = paper(10)
         self.voice = QComboBox()
         self.voice.setAccessibleName("Narrator")
+        self.voice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.voice.setMinimumContentsLength(14)
+        self.voice.setMinimumWidth(165)
+        self.voice.setMaximumWidth(235)
         self.reload_voices()
         self.voice.currentIndexChanged.connect(self.voice_changed)
-        self.preview = button("▶   Preview", self.play, "Quiet")
-        self.preview_with_music = QCheckBox("With music")
+        self.preview = button("▶  Preview", self.play, "Quiet")
+        self.preview_with_music = QCheckBox("Music")
         self.preview_with_music.setAccessibleName("Preview passage balanced with background music")
         self.preview_with_music.setToolTip("Hear the selected passage automatically balanced with your background music.")
         self.preview_with_music.hide()
         self.retake = button("New take", self.new_take)
-        self.previous = button("Previous take", self.old_take)
-        self.music_badge = button("♪  Music off", self.music_settings, "Quiet")
-        self.music_badge.setToolTip("Configure automatic local background music and audio balancing (Ctrl+M).")
+        self.previous = button("Prev take", self.old_take)
+        self.previous.setToolTip("Revert to the previous recording take for this passage.")
+        self.previous.hide()
         self.queue_all = button("Queue all", self.open_queue_dialog, "Quiet")
         self.queue_all.setToolTip("Render every remaining chapter one-by-one (Audio → Video → YouTube), auto-skipping completed chapters.")
         self.create = button("Create audiobook", self.export, "Primary")
-        dock.addLayout(line(label("  NARRATOR", "Tag"), self.voice, self.preview,
-                            self.preview_with_music, self.retake, self.previous,
-                            None, self.music_badge, self.queue_all, self.create))
+        dock.addLayout(line(self.voice, self.preview, self.preview_with_music, self.retake, self.previous,
+                            None, self.queue_all, self.create, gap=6))
         main.addWidget(self.dock)
         self.dock.hide()
         self.status = label(f"Private project data   /   {DATA}   ·   Press F1 for shortcuts")
@@ -424,6 +445,7 @@ class Studio(QMainWindow):
         self.refresh_library()
         self.stack.setCurrentIndex(0)
         self.dock.hide()
+        self.studio_bar.hide()
         for w in (self.library_button, self.music_button, self.video_button, self.export_button,
                   self.speech_button, self.check_button):
             w.hide()
@@ -434,7 +456,8 @@ class Studio(QMainWindow):
         self.message("Choose a recent book or drop a new PDF onto the window.")
 
     def plan_card(self):
-        card, layout = paper()
+        card, layout = paper(13)
+        layout.setSpacing(7)
         self.presets = {}
         for key in PRESETS:
             b = button(key, lambda _, name=key: self.preset(name))
@@ -588,6 +611,7 @@ class Studio(QMainWindow):
         self.view.setCurrentIndex(0)
         self.stack.setCurrentIndex(1)
         self.dock.show()
+        self.studio_bar.show()
         self.brand_sub.hide()
         self.local_tag.hide()
         self.library_button.show()
@@ -988,16 +1012,16 @@ class Studio(QMainWindow):
                 done_count += 1
             if stage == "youtube" and st.get("published"):
                 entry = st["published"]
-                item.setText(f"{c['title']}   {badge}")
+                item.setText(f"{badge}  ·  {c['title']}")
                 item.setForeground(QColor("#087461"))
                 item.setToolTip(f"{base_tip}\nPublished on YouTube ({entry.get('privacy', 'public')}): {entry.get('watch_url', '')}")
             elif stage == "video":
                 qa = f" (QA {st['qa_overall']})" if st.get("qa_overall") else ""
-                item.setText(f"{c['title']}   {badge}")
+                item.setText(f"{badge}  ·  {c['title']}")
                 item.setForeground(QColor("#4f46e5"))
                 item.setToolTip(f"{base_tip}\n1080p video rendered locally{qa}: {st.get('video_path', '')}")
             elif stage == "audio":
-                item.setText(f"{c['title']}   {badge}")
+                item.setText(f"{badge}  ·  {c['title']}")
                 item.setForeground(QColor("#2563eb"))
                 item.setToolTip(f"{base_tip}\nAudiobook rendered locally: {st.get('audio_path', '')}")
             else:
@@ -1157,6 +1181,7 @@ class Studio(QMainWindow):
         self.preview_with_music.setEnabled(can_play)
         self.retake.setEnabled(can_play)
         self.previous.setEnabled(can_play and rev > 0)
+        self.previous.setVisible(rev > 0)
         if changed:
             note = "Save before switching passages."
         elif not row:
