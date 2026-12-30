@@ -212,6 +212,7 @@ class Studio(QMainWindow):
         self._queue_skipped = []
         self._queue_failed = []
         self._queue_quota_paused = False
+        self._queue_quota_paused_day = ""
         self._queue_keep_rendering_on_quota = True
         self._queue_saved_chapters = None
         self.awake = AwakeGuard()
@@ -1312,6 +1313,7 @@ class Studio(QMainWindow):
         self._queue_skipped = list(plan.get("skipped") or [])
         self._queue_failed = []
         self._queue_quota_paused = False
+        self._queue_quota_paused_day = ""
         self._queue_keep_rendering_on_quota = bool(keep_rendering_on_quota)
         self._queue_saved_chapters = list(self.prefs.get("chapters", []))
         self._advance_queue()
@@ -1323,6 +1325,25 @@ class Studio(QMainWindow):
         title = self._queue_current["title"]
         short = title if len(title) <= 36 else (title[:35].rstrip() + "…")
         return f"Queue {pos}/{self._queue_total}  ·  {short}  —  "
+
+    def _pacific_day(self):
+        from datetime import datetime, timedelta, timezone
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+        except Exception:
+            return datetime.now(timezone(timedelta(hours=-8))).strftime("%Y-%m-%d")
+
+    def _is_quota_paused(self):
+        if not self._queue_quota_paused:
+            return False
+        today_pt = self._pacific_day()
+        if self._queue_quota_paused_day and today_pt != self._queue_quota_paused_day:
+            self._queue_quota_paused = False
+            self._queue_quota_paused_day = ""
+            diagnostics.info(f"YouTube daily quota reset for Pacific day {today_pt} — resuming auto-publish.")
+            return False
+        return True
 
     def _advance_queue(self):
         if not self._queue:
@@ -1337,7 +1358,7 @@ class Studio(QMainWindow):
         ch_prefs = dict(self.prefs, chapters=[ch_idx])
         action = item["start_action"]
         if action == "youtube_publish":
-            if self._queue_quota_paused:
+            if self._is_quota_paused():
                 self._queue_done.append(f"{item['title']} (video saved; YouTube quota paused)")
                 self._advance_queue()
                 return
@@ -1516,6 +1537,8 @@ class Studio(QMainWindow):
                 err_txt = self.failure or "Worker closed unexpectedly."
                 if job["action"] == "youtube_publish" and queue_engine.is_youtube_quota_error(err_txt):
                     self._queue_quota_paused = True
+                    self._queue_quota_paused_day = self._pacific_day()
+                    diagnostics.info(f"YouTube daily quota reached on PT day {self._queue_quota_paused_day} — continuing local MP4 renders.")
                     if self._queue_keep_rendering_on_quota:
                         self._queue_done.append(f"{cur_item['title']} (MP4 saved; YouTube quota reached)")
                         self.refresh_chapter_badges()
@@ -1543,7 +1566,7 @@ class Studio(QMainWindow):
                 self.refresh_chapter_badges()
                 qa_ov = self.result.get("qa_overall", "")
                 if (self._queue_goal == "youtube"
-                        and not self._queue_quota_paused
+                        and not self._is_quota_paused()
                         and youtube_auth.connected_channel()
                         and qa_ov != "FAIL"):
                     self.start(dict(action="youtube_publish", key=self.key, prefs=ch_prefs,
