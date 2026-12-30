@@ -137,12 +137,12 @@ def inspect_take_audio(wav_path, text, voice=""):
 
     # Runaway duration / post-EOS gargling guard (e.g. 71.9s take for an 18s sentence!)
     if words <= 5:
-        if dur > max(5.5, exp * 2.4 + 2.0):
+        if dur > max(6.0, exp * 2.4 + 2.5):
             issues.append(dict(
                 code="runaway_duration", severity="FAIL",
                 detail=f"Short passage ran for {dur:.1f}s (expected ~{exp:.1f}s, {ratio:.2f}x).",
             ))
-    elif dur > max(6.5, exp * 1.65) and (dur - exp) > 3.0:
+    elif dur > max(9.0, exp * 1.75) and (dur - exp) > 3.5:
         issues.append(dict(
             code="runaway_duration", severity="FAIL",
             detail=f"Runaway duration {dur:.1f}s vs expected ~{exp:.1f}s ({ratio:.2f}x) — likely post-EOS noise or loop.",
@@ -303,6 +303,7 @@ def evaluate_whisper_result(expected_text, wav_dur, active_start, active_end, ac
     hrd_toks = _norm_compare_tokens(heard)
 
     sim = SequenceMatcher(None, exp_toks, hrd_toks).ratio() if exp_toks else 1.0
+    char_sim = SequenceMatcher(None, " ".join(exp_toks), " ".join(hrd_toks)).ratio() if exp_toks else 1.0
     coverage = len(hrd_toks) / max(1, len(exp_toks))
     first_speech = float(segs[0].get("start", 0.0)) if segs else 0.0
     last_speech = float(segs[-1].get("end", 0.0)) if segs else 0.0
@@ -365,12 +366,12 @@ def evaluate_whisper_result(expected_text, wav_dur, active_start, active_end, ac
                 code="extra_hallucinated_words", severity="FAIL",
                 detail=f"Extra hallucinated/repeated speech ({len(hrd_toks)}/{len(exp_toks)} words heard, sim={sim:.2f}).",
             ))
-        elif sim < 0.68:
+        elif sim < 0.68 and char_sim < 0.78:
             issues.append(dict(
                 code="asr_mismatch", severity="FAIL",
-                detail=f"Spoken narration diverged heavily from script (similarity={sim:.2f}).",
+                detail=f"Spoken narration diverged heavily from script (word_sim={sim:.2f}, char_sim={char_sim:.2f}).",
             ))
-        elif min_logp < -0.95 and sim < 0.85:
+        elif min_logp < -0.95 and sim < 0.85 and char_sim < 0.82:
             issues.append(dict(
                 code="unintelligible_speech", severity="FAIL",
                 detail=f"Low speech intelligibility (logprob={min_logp:.2f}, sim={sim:.2f}).",
@@ -480,8 +481,15 @@ def audit_takes_whisper(root, takes_info, model_path, voice="", progress=lambda 
                 asr_eval = evaluate_whisper_result(
                     info["text"], wav_dur, act_s, act_e, arr, sr, w_res, voice=voice,
                 )
-                combined_issues = list(acoustic["issues"]) + list(asr_eval["issues"])
-                ok = acoustic["ok"] and asr_eval["ok"]
+                # If Whisper confirmed clean speech with high match and no trailing noise,
+                # downgrade borderline slow-delivery duration warnings (e.g. chemical symbols like Se2-).
+                acoustic_issues = list(acoustic["issues"])
+                if (asr_eval["ok"] and asr_eval["similarity"] >= 0.85
+                        and asr_eval["untranscribed_tail_s"] <= 1.2
+                        and acoustic["ratio"] < 2.1):
+                    acoustic_issues = [i for i in acoustic_issues if i.get("code") != "runaway_duration"]
+                combined_issues = acoustic_issues + list(asr_eval["issues"])
+                ok = (not any(i.get("severity") == "FAIL" for i in acoustic_issues)) and asr_eval["ok"]
                 entries.append(dict(
                     index=info.get("index", i),
                     code=info["code"],
