@@ -2,9 +2,10 @@
 
 This folder contains a real 2-minute 10-second listening sample generated completely locally with **AudiobookFromPDF** on a Windows desktop PC (NVIDIA RTX 5060 Ti 16 GB, zero cloud APIs).
 
-## Listen right away
+## Listen & watch right away
 
-- **2-minute 10-second sample (MP3 · ~2.0 MB):** [chapter13-nervous-system-sample.mp3](chapter13-nervous-system-sample.mp3) *(click **View raw** on GitHub to play or download)*
+- **Full 28-Chapter Live YouTube Demo Playlist (all 28 chapters of OpenStax *Anatomy and Physiology 2e* with synced diagrams & AI table narration):** [Watch on YouTube (Libre Stacks)](https://www.youtube.com/playlist?list=PLFdDk-4TwWYY)
+- **2-minute 10-second audio sample (MP3 · ~2.0 MB):** [chapter13-nervous-system-sample.mp3](chapter13-nervous-system-sample.mp3) *(click **View raw** on GitHub to play or download)*
 - **Full 1 hr 37 min Chapter 13 Audiobook (M4B with 6 section markers + 192 kbps MP3 + VTT/SRT transcripts):** Available on the [GitHub Release — Chapter 13 Example](https://github.com/RorriMaesu/AudiobookFromPDF/releases/tag/example-chapter13)
 
 ## How this example was produced

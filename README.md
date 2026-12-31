@@ -2,175 +2,274 @@
 
 # AudiobookFromPDF
 
-**Listen to the lesson. Skip the links. Keep the recap.**
+### Listen to the lesson. Skip the links. Keep the recap.
 
-Windows desktop &nbsp; · &nbsp; Local speech &nbsp; · &nbsp; Local ACE-Step 1.5 music &nbsp; · &nbsp; Auto-balanced MP3, M4B & FLAC
+**Turn digital textbooks and PDFs into broadcast-mastered audiobooks and synced 1080p YouTube study videos — 100% locally on Windows.**
 
-[Run the desktop app](docs/11-Desktop.md) &nbsp; · &nbsp; [Listen to Chapter 13 example](examples/README.md) &nbsp; · &nbsp; [Background music & balancing](docs/13-Background-Music.md) &nbsp; · &nbsp; [YouTube auto-publishing](docs/14-YouTube-Publishing.md) &nbsp; · &nbsp; [Read the benchmarks](docs/10-Local-AI.md)
+[![Watch 28-Chapter Demo Playlist](https://img.shields.io/badge/YouTube%20Demo-28%2F28%20Chapters%20Live-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/playlist?list=PLFdDk-4TwWYY)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](docs/11-Desktop.md)
+[![Local AI](https://img.shields.io/badge/Local%20AI-Zero%20Cloud%20APIs-10B981?style=for-the-badge)](docs/10-Local-AI.md)
+[![Automated QA](https://img.shields.io/badge/Automated%20QA-13--Point%20%2B%20Whisper%20Self--Heal-6366F1?style=for-the-badge)](#3-layer-automated-spoken-narration-qa--self-healing)
+
+[▶ Watch 28-Chapter Live Demo](#-live-demo--full-28-chapter-textbook-on-youtube) &nbsp;·&nbsp;
+[Features](#-feature-overview) &nbsp;·&nbsp;
+[Quick Start](#-quick-start) &nbsp;·&nbsp;
+[YouTube Studio](#-one-click-1080p-youtube-study-videos--ai-auto-publisher) &nbsp;·&nbsp;
+[Narration QA](#-3-layer-automated-spoken-narration-qa--self-healing) &nbsp;·&nbsp;
+[Background Music](#-automatic-local-background-music--broadcast-mastering) &nbsp;·&nbsp;
+[Benchmarks](#-measured-local-gpu-performance) &nbsp;·&nbsp;
+[Docs](#-engineering-documentation)
 
 </div>
 
-![Windows desktop alpha showing the script editor and chapter selection for an original demonstration PDF.](docs/screens/desktop.png)
+<br>
 
-## Listen to a real generated audiobook example
-
-Hear **AudiobookFromPDF** in action on Chapter 13 (*Anatomy of the Nervous System*) of OpenStax *Anatomy and Physiology 2e*, generated 100% locally with **Mira (Qwen3-TTS 1.7B GPU)** and **ACE-Step 1.5 XL Turbo** (*Focus Study* auto-ducked background music, −19.2 LUFS):
-
-- **Quick 2-minute sample (MP3 · 2.0 MB):** [examples/chapter13-nervous-system-sample.mp3](examples/chapter13-nervous-system-sample.mp3) *(open and click **View raw** to play in your browser)*
-- **Full 1 hr 37 min Chapter 13 Audiobook (M4B with 6 chapter markers, 192 kbps MP3 & VTT/SRT transcripts):** [Download from GitHub Releases (`example-chapter13`)](https://github.com/RorriMaesu/AudiobookFromPDF/releases/tag/example-chapter13)
-- Details, measured audio stats, and CC BY-NC-SA 4.0 OpenStax attribution: [examples/README.md](examples/README.md) *(Access for free at [openstax.org](https://openstax.org/details/books/anatomy-and-physiology-2e))*
+![AudiobookFromPDF Windows desktop studio showing chapter selection, reading controls, and live script editor.](docs/screens/desktop.png)
 
 ---
 
-On page 50 of our anatomy textbook, the glossary ends halfway down the page. The chapter recap begins right underneath it. Skip that whole page and you miss the recap. Read it all and your drive turns into a dictionary recital.
+## ▶ Live Demo — Full 28-Chapter Textbook on YouTube
 
-**Drive mode** uses bookmark positions and the printed headings to keep the lesson and recap together. You can inspect omissions, restore a passage, edit the spoken text or redo a take. In a real test, the app imported all 1,347 pages of OpenStax Anatomy and Physiology 2e and exported Chapter 19 as a 2 hr 26 min MP3 and M4B using Microsoft David.
+Want to hear and see what **AudiobookFromPDF** produces completely hands-free?
 
-## Make your first audiobook
+Every chapter of the **1,347-page** OpenStax *Anatomy and Physiology 2e* textbook was narrated, scored with local AI background music, audited with local Whisper GPU speech QA, paired with 100% page-synced textbook figures & AI-narrated table cards, rendered to 1080p MP4, and auto-published in exact chapter order to **Libre Stacks** — **100% locally on a single Windows PC (RTX 5060 Ti 16 GB, zero cloud generation APIs)**:
 
-1. **Install or run portable on Windows:** Run **`AudiobookFromPDF-Setup.exe`** (or extract **`AudiobookFromPDF-Portable-win-x64.zip`**) built by `packaging\Build-Windows.ps1`, or run `powershell -ExecutionPolicy Bypass -File Setup-Windows.ps1` from source. You choose where the app installs and where your books and AI models live — works on any drive including single-drive `C:` laptops with zero admin permissions.
-2. **Choose your storage & optional AI models:** On first launch, the Welcome Storage Wizard shows every local drive with free space. Open **Models & storage** in the top bar anytime to download optional local GPU packs (**Whisper `small.en`**, **ACE-Step 1.5 Turbo / XL Turbo**, **Qwen3-TTS 1.7B**) directly into your chosen folder with pause/resume and SHA-256 verification, or link an existing ComfyUI portable folder read-only. Windows voices, Ambient Synth music, and FFmpeg mastering work immediately out of the box.
-3. Drop a digital PDF into the window, or reopen any project from the **Continue editing** library. Select chapters and physical PDF pages.
-4. Choose a narrator (Windows voices or local **Qwen3-TTS GPU**) and **Preview**. Inspect **Skipped** passages, edit text, or tune **Pronunciations**.
-5. Open **Background music** (`Ctrl+M`) to enable automatic local music (**ACE-Step 1.5 XL Turbo** on GPU, **Ambient Synth** on CPU, or a custom local track) with automatic mood detection and vocal-preserving audio balancing.
-6. Open **YouTube video** (`Ctrl+Y`) to turn on one-click 1080p YouTube study video generation (local **Qwen3-VL 4B** LLM Visual Director & grounded study bullets, synced real PDF diagrams, local **Z-Image-Turbo** / **FLUX.2 [klein] 4B** / **Qwen-Image 2.1** artwork or instant Editorial Canvas, automatic VLM Vision QA + self-healing image retry, live synced captions, live waveform, 1280×720 thumbnail, clickable chapter timestamps, optional study-app link, auto-detected Creative Commons attribution, and an automated `QA-Report.txt`).
-7. Open **Export options** (`Ctrl+E`) to set author, narrator credit, cover art, lossless FLAC masters, WebVTT/SRT transcripts, or a copy destination.
-8. Select **Create audiobook** (or **Create audiobook + video**) for a single chapter, or click **Queue all** to render every remaining chapter **one-by-one** (`Audio → 1080p Video + 12-pt QA → YouTube Publish + Playlist Sort`), automatically skipping already-completed chapters (`✓ Audio`, `✓ Video`, `✓ YT`), resuming mid-stage, and gracefully continuing local MP4 renders overnight if YouTube's daily upload quota is reached. Completed recordings, music beds, and generated artworks stay cached for instant re-exports, and the app prevents Windows from sleeping mid-export.
+> ### 🎬 **[Watch the Complete 28-Chapter Playlist on YouTube →](https://www.youtube.com/playlist?list=PLFdDk-4TwWYY)**
+> *OpenStax Anatomy and Physiology 2e — Full Audiobook + Synced Diagrams* · **28 / 28 chapters live (#1 → #28)** · Linked with companion study app [Osteon — Anatomy in dimension](https://rorrimaesu.github.io/osteon-study/#courses)
 
-## One-click YouTube study videos (MP4 + Thumbnail + Synced PDF Diagrams)
+### Production Scorecard From the Full 28-Chapter Run
 
-Turn any chapter audiobook into a ready-to-upload **1080p YouTube study video** directly inside **AudiobookFromPDF** (`Ctrl+Y`):
+| Metric | Verified Result |
+| --- | --- |
+| **Full book rendered & published** | **28 / 28 chapters** (`1,347` PDF pages, **40+ hours** of narrated 1080p video) |
+| **Spoken Narration QA** | **13,485 spoken takes** audited by local Acoustic Guard + Whisper GPU (`small.en`), **5 real TTS glitches automatically caught & self-healed** before upload |
+| **Automated Production QA Gate** | **13 / 13 PASS** per chapter (A/V sync, EBU R128 loudness, 100% textbook diagram/table coverage, Vision Artwork QA, zero raw table recitals, CC attribution) |
+| **1080p Video Encode Speed** | **~41–43× real time** with bundled FFmpeg 9.0.2 (a 98-minute 1080p video with live waveform + burned-in captions encodes in **~2 min 20 sec**) |
+| **Broadcast Audio Mastering** | **−19.1 to −19.4 LUFS** integrated · **−2.3 to −2.5 dBTP** true peak · **zero clipping** |
 
-![YouTube video studio dialog showing Dark Study theme, Qwen-Image 2.1 GPU artwork, synced PDF diagrams, live captions, and companion study app settings.](docs/screens/youtube-video.png)
+### Featured Chapters to Sample
 
-- **Smart Table Engine & AI Conversational Table Narration (`Qwen3-VL 4B`):** Automatically detects bordered & multi-page PDF tables (e.g. Cranial Nerves spanning two pages), mutes robotic cell-by-cell recitals, crops crisp 220 DPI table cards with titles and column headers, and lets local **Qwen3-VL 4B** narrate a natural 2–4 sentence spoken overview (great for both YouTube viewers and eyes-free listeners) while displaying the table on screen.
-- **100% Page-Synced Textbook Visuals (`Figure X.Y` · `Table X.Y` · Uncaptioned Photos):** Extracts raster diagrams, pure-vector figures, multi-page tables, and meaningful uncaptioned illustrations at 220 DPI. A 3-tier page-aware Visual Director matches sub-figures (`Figure 1.10a/b`, `Figure 1.19a–d`), staggers multi-figure callouts (`Figures 1.4 and 1.5`), auto-displays every page's textbook graphics while that page is read, and rotates grounded study-note cards on long prose stretches so zero dead zones occur.
-- **Premium Listening Flow & Section Musical Breath:** Automatically repairs PDF line-break hyphens (`sub-divided` → `subdivided`), joins wrapped and cross-page bullets, adds natural pauses after bold glossary terms and ALL-CAPS callouts (`Everyday Connection`, `Homeostatic Imbalances`), optionally smooths parenthetical print pointers (`(see Figure 1.12)`) out of TTS while keeping exact visual sync, and introduces calm musical breathing room at major chapter section headings.
-- **Fast local GPU artwork (`Z-Image-Turbo` · `FLUX.2 [klein] 4B` · `Qwen-Image 2.1`) + instant CPU fallback:** Select your preferred local image generator right inside **YouTube video** (`Ctrl+Y`) or download fast Apache-2.0 models (**Qwen3-VL 4B**, **Z-Image-Turbo 6B** at ~4s/image, **FLUX.2 [klein] 4B** at ~1.5s/image) directly into any drive/folder via **Models & storage → Download AI Models** using a 10× parallel resumable downloader. Runs strictly sequentially in isolated zero-OOM subprocesses with hash caching, or falls back instantaneously to painted editorial canvases on CPU-only PCs.
-- **Automated 13-Point Vision + Technical QA (`QA-Report.txt`):** Visually inspects every generated artwork with **Qwen3-VL 4B** to catch garbled text, blur, or visual artifacts and automatically regenerates failed images (up to 2 self-healing passes) before encoding — then audits 100% textbook visual coverage, max slide dwell (anti-freeze guard), zero raw table-cell leaks, MP4 streams, A/V sync drift, EBU R128 loudness & true peak, thumbnail & PDF figure/table crop legibility, YouTube 10-second chapter rules, companion study link, and OpenStax / Creative Commons attribution.
-- **In-App YouTube Channel Sign-In & AI Auto-Publisher ([14-YouTube-Publishing.md](docs/14-YouTube-Publishing.md)):** Sign in to your YouTube channel directly inside **YouTube video (`Ctrl+Y`) → Channel & Auto-Publish** (RFC 8252 PKCE OAuth + Windows DPAPI encrypted tokens). Local **Qwen3-VL 4B** writes 3 SEO title options, a structured description with locked CC attribution, tags, and playlist name, renders **4 distinct `1280×720` thumbnail candidates** (including a **Diagram Study Split** featuring a real extracted PDF diagram), visually ranks them at mobile-feed scale to pick the **★ AI Winner**, enforces the 9-point QA gate, and uploads the MP4 (8 MB resumable chunks), winning thumbnail, auto-playlist entry, and synced English `.srt` captions in one click (**Create + publish to YouTube**).
-- **Ready to upload in one click:** Outputs `1080p MP4` (with live synced captions & stereo waveform), 4 AI-ranked `1280×720` thumbnails, `YouTube.txt`, `Publish-Package.json`, and `QA-Report.txt` — or publishes straight to YouTube with duplicate-safe tracking and 2-second metadata/thumbnail updates.
+| Chapter | Live YouTube Demo | What It Showcases |
+| --- | --- | --- |
+| **Chapter 1** | [An Introduction to the Human Body](https://www.youtube.com/watch?v=SpUMKsKZ7S0) | Drive-mode link & glossary filtering, natural Mira neural voice, synced PDF diagrams |
+| **Chapter 4** | [The Tissue Level of Organization](https://www.youtube.com/watch?v=YU4Izi0u_bg) | **Smart Table Engine:** conversational AI summary + mnemonic for Table 4.2 over a 220 DPI table card (zero robotic cell recital) |
+| **Chapter 6** | [Bone Tissue and the Skeletal System](https://www.youtube.com/watch?v=30jjhHl6Dvw) | **32/32 textbook visuals** (`24` figures + `8` table cards), `6` natural AI table overviews, `0.00s` A/V sync drift |
+| **Chapter 20** | [Cardiovascular System: Blood Vessels & Circulation](https://www.youtube.com/watch?v=XCwFjAPh4Nk) | Auto-healed dropped-word take + smart 99-char SEO title tightening (zero truncation) |
+| **Chapter 21** | [The Lymphatic and Immune System](https://www.youtube.com/watch?v=qXBhzTL2eL4) | **46/46 synced figures & tables** (`10` AI table overviews), `611/611` Whisper-verified takes |
+| **Chapter 25** | [The Urinary System](https://www.youtube.com/watch?v=L6l3QnVKNhU) | **33/33 synced visuals**, `9.5/10` Vision-QA artwork, `598/598` Whisper-verified takes |
 
-## Easy Windows installer, storage choice & in-app model manager
+### Audio-Only Downloads (MP3 / M4B)
 
-- **Lightweight Windows Setup Wizard (`AudiobookFromPDF-Setup.exe`, ~90 MB) & Portable ZIP:** No multi-gigabyte weights are bundled inside the installer. Choose any drive or folder for the app and a separate drive/folder for your audiobooks and AI models — no administrator rights required, with clean Windows Settings → Apps uninstallation that keeps your library untouched.
-- **First-run Storage Wizard & verified Drive Migration:** Automatically highlights roomy drives while cleanly supporting single-drive `C:` laptops and read-only `Program Files` installs. Move your books library or downloaded AI models to another drive anytime inside **Models & storage → Storage and Diagnostics** with byte-size verification.
-- **Built-in Animated Interactive Tutorial & Live Spotlight Tour (`? Tutorial` / `Ctrl+H`):** First-time users get an 8-step, 60 FPS animated visual guide (plus a live interactive spotlight tour over real studio buttons) showing every step from dropping a PDF to auto-publishing to YouTube — with instant 1-click **Skip (`Esc`)** and permanent **Don't show on startup** disable controls.
-- **In-app AI Model Downloader:** Download optional local models straight into your chosen folder with high-speed 10× parallel chunked HTTP `Range` downloads, pause/resume, SHA-256 verification, and one-click removal (external linked ComfyUI folders remain strictly read-only).
+- **Quick 2-minute sample (MP3 · 2.0 MB):** [examples/chapter13-nervous-system-sample.mp3](examples/chapter13-nervous-system-sample.mp3) *(click **View raw** on GitHub to play in your browser)*
+- **Full 1 hr 37 min Chapter 13 Audiobook (M4B with chapter markers, 192 kbps MP3 & VTT/SRT transcripts):** [GitHub Release (`example-chapter13`)](https://github.com/RorriMaesu/AudiobookFromPDF/releases/tag/example-chapter13) · [Measured stats & license details](examples/README.md)
 
-![Models & storage dialog showing user-chosen model install folder, free disk space, and downloadable local AI packs.](docs/screens/models-manager.png)
+---
 
-## Automatic local background music & broadcast audio balancing
+## Why AudiobookFromPDF?
 
-**Locally composed, zero cloud APIs, zero VRAM crashes.** Open **Background music** (`Ctrl+M`) to turn on automatic underscoring for any book.
+On page 50 of a college anatomy textbook, the glossary ends halfway down the page and the chapter recap starts right underneath it. Skip that page and you lose the recap; read everything verbatim and your commute turns into a dictionary recital full of raw URLs, figure callouts, and robotic table cells.
 
-![Background music dialog showing ACE-Step 1.5 XL Turbo, Auto mood detection, automatic audio balancing, and live narrator preview controls.](docs/screens/background-music.png)
+**AudiobookFromPDF** parses real PDF structure — bookmarks, typography, bounding boxes, diagrams, and multi-page tables — so **Drive mode** keeps the lesson and recap flowing naturally while letting you inspect every skipped block, edit text, customize medical pronunciations, add local AI background music, and automatically render and publish verified 1080p YouTube study videos.
 
-- **Auto mood matching:** Analyzes book structure and prose offline to pick an unobtrusive instrumental mood (*Focus Study*, *Warm Documentary*, *Cinematic Wonder*, *Suspense Underscore*, *Calm Ambient*, or *Warm Lo-Fi Study*), with optional per-chapter variations.
-- **ACE-Step 1.5 XL Turbo (Local GPU) + Zero-OOM isolation:** Runs 48 kHz stereo diffusion inside an isolated short-lived subprocess with pre-torch DynamicVRAM (`comfy-aimdo`), stage-by-stage CLIP → DiT → VAE unloading, `torch.inference_mode()` decoding, and equal-power seamless crossfade looping. Any resident Qwen3-TTS GPU worker is automatically released first so TTS and music generation never collide in VRAM. Includes a zero-VRAM **Ambient Synth (CPU)** engine and **Custom Audio File** import.
-- **Broadcast-grade auto-balancing:** Measures voice and music loudness independently (ITU-R BS.1770 / EBU R128), carves a vocal clarity EQ pocket (`550 Hz` & `1.8 kHz`), applies **120 ms lookahead smooth sidechain ducking** (`110 ms` attack, `1100 ms` release — zero swallowed consonants, zero choppy pumping), adds graceful chapter intro/outro fades, and masters to **−19 LUFS / −2 dBTP** (or −16 LUFS podcast target) with zero clipping.
-- **Verified speech clarity:** Across *Subtle* (+28.5 dB speech-to-music ratio), *Balanced* (+24.4 dB), and *Cinematic* (+20.7 dB), local Whisper `small.en` produced **100% character-identical** transcripts compared to dry narration. [Read the full model research, VRAM telemetry, and audio benchmarks](docs/13-Background-Music.md).
+---
 
-## Local narration on an RTX 5060 Ti
+## ✨ Feature Overview
 
-**64.6 seconds of audio in 24.7 seconds.** The standard Qwen worker needed 112.6 seconds for the same eight passages. With the same seeds, every WAV matched byte for byte across Mira and Rowan. The comparison measures new recordings after warm-up and excludes loading and book assembly.
+| Capability | What It Does |
+| --- | --- |
+| **Smart PDF Parsing & Drive Mode** | Keeps lessons and chapter recaps while filtering web links, interactive boxes, glossaries, and boilerplate. Repairs PDF line-break hyphens (`sub-divided` → `subdivided`), merges wrapped/cross-page bullets, and smooths print pointers (`(see Figure 1.12)`). |
+| **Local Neural & Windows Voices** | Instant out-of-the-box Windows SAPI voices plus local GPU **Qwen3-TTS 1.7B** (**Mira** & **Rowan**) with CUDA graph acceleration (`~2.6× RT`) and `~2.1s` warm preview retakes. |
+| **3-Layer Spoken Narration QA** | `<2 ms` per-take Acoustic Guard + salted seed / sentence-split auto-retry + automatic local **Whisper GPU (`small.en`)** audit & self-healing + hard YouTube `FAIL` gate so gargling, loops, or dropped words never reach listeners. |
+| **Smart Table Engine (`Qwen3-VL 4B`)** | Detects single- and multi-page PDF tables, mutes raw cell recitals, splits tall tables into widescreen 220 DPI cards with repeated headers, and generates warm 2–4 sentence spoken overviews for both video viewers and eyes-free listeners. |
+| **100% Page-Synced Visuals** | Extracts raster diagrams, pure-vector figures, table cards, and uncaptioned illustrations at 220 DPI. Matches sub-figures (`1.10a/b`), staggers multi-figure callouts, and rotates grounded study-note cards to eliminate dead zones. |
+| **Local Background Music & Mastering** | Local **ACE-Step 1.5 XL Turbo** (GPU, zero-OOM DynamicVRAM isolation), zero-VRAM **Ambient Synth** (CPU), or custom tracks — auto mood detection, EBU R128 loudness matching, vocal-pocket EQ, and **120 ms lookahead sidechain ducking** mastered to **−19 LUFS / −2 dBTP**. |
+| **Fast Local AI Artwork + Vision QA** | Supports **Z-Image-Turbo 6B** (`~4s/img`), **FLUX.2 [klein] 4B** (`~1.5s/img`), **Qwen-Image 2.1**, or instant CPU Editorial Canvas. **Qwen3-VL 4B** inspects every generated image for garbled text or artifacts and auto-regenerates failures before encoding. |
+| **5×–8× Faster 1080p Video Engine** | Bundled **FFmpeg 9.0.2** with a 4 fps ASS caption pre-stage, `stillimage` x264 tuning (`~41–43× RT` with live waveform), and automatic `h264_nvenc` GPU acceleration when waveform is off. |
+| **In-App YouTube SEO & Auto-Publisher** | RFC 8252 PKCE OAuth + Windows DPAPI encrypted tokens, guided non-technical setup wizard, search-first SEO titles (`<Publisher> <Book> Chapter <N> Audiobook \| <Topic>`), sanitized descriptions, priority tags, 4-candidate Vision-ranked `1280×720` Thumbnail Lab, 8 MB resumable uploads, and chapter-ordered playlist sorting. |
+| **Overnight One-by-One Auto-Queue** | Click **Queue all** (or launch via `--book <key> --auto-queue all`) to run `Audio → Narration QA → 1080p Video → 13-pt QA → YouTube Publish` chapter by chapter — auto-skipping completed chapters (`✓ Audio` / `✓ Video` / `✓ YT`), resuming mid-stage, preventing Windows sleep, and auto-resuming uploads after Pacific midnight quota resets. |
+| **Medical Pronunciations & Units** | Automatic 225-term glossary pronunciation profiles, per-book custom overrides, recurring-term Whisper batch review, and scientific/unit normalization (`100 bpm`, `mmHg`, `m2` → `square meters`, `Ca2+` → `calcium two plus`). |
+| **Zero-Friction Windows App** | Lightweight Setup Wizard (`~107 MB`, no bundled multi-GB weights) & Portable ZIP, choose any drive/folder for app & models, 10× parallel resumable in-app Model Downloader, compact GUI (`940×660`), and a skippable 60 FPS animated interactive tutorial (`Ctrl+H`). |
 
-Choose either Qwen voice. The studio checks GPU compatibility automatically and shows the rendering speed as it records. [See the measurements and repeat the test](docs/11-Desktop.md#gpu-acceleration).
+---
 
-**Try another take in about two seconds.** In a desktop test, a five-second retake went from 13.8 to 2.1 seconds with Qwen already loaded. Switching from Mira to Rowan also took 2.1 seconds. The first preview still loads the model. The studio frees it after two idle minutes, or you can choose **Release GPU** at any time between jobs. [See the preview comparison](docs/11-Desktop.md#faster-previews).
+## 🚀 Quick Start
 
-## What will the narrator say?
+1. **Install or run portable on Windows:**
+   - Run **`AudiobookFromPDF-Setup.exe`** or extract **`AudiobookFromPDF-Portable-win-x64.zip`** (built via `packaging\Build-Windows.ps1`), **or** run from source:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File Setup-Windows.ps1
+     ```
+   - Choose any drive or folder for the app and a separate drive for your books and AI models — no administrator permissions required.
+2. **Download optional local AI packs (in-app):**
+   - Open **Models & storage** in the toolbar to download **Qwen3-TTS 1.7B**, **ACE-Step 1.5 Turbo / XL Turbo**, **Whisper `small.en`**, **Qwen3-VL 4B**, **Z-Image-Turbo 6B**, or **FLUX.2 [klein] 4B** directly to any drive with 10× parallel resumable downloads and SHA-256 verification (or link an existing ComfyUI portable folder strictly read-only).
+   - *Windows SAPI voices, Ambient Synth music, Editorial Canvas video, and FFmpeg mastering work immediately out of the box with zero downloads.*
+3. **Import a PDF & review the script:**
+   - Drop any digital PDF into the window (or click **Open PDF** / **Continue editing**). Inspect **Skipped** passages, tweak **Speech settings**, or customize **Pronunciations**.
+4. **Configure Music (`Ctrl+M`), YouTube Video (`Ctrl+Y`) & Export (`Ctrl+E`):**
+   - Turn on auto-balanced local background music, 1080p synced-diagram YouTube videos, companion study links, and optional in-app YouTube channel sign-in (**Channel & Auto-Publish**).
+5. **Render one chapter or queue the entire book:**
+   - Click **Create audiobook + video** for a single chapter, or **Queue all** to process every remaining chapter one-by-one hands-free.
+   - Power users can also automate runs from the command line:
+     ```powershell
+     AudiobookFromPDF.exe --book <book_key> --auto-queue all
+     ```
 
-**The narrator can learn from a glossary without reading it aloud.** When the studio recognizes an anatomy glossary, it switches on a small set of corrections tested with the selected voice. In our listening tests the Windows voices read *chyme* like *chime*. Mira already got it right, so she keeps the original spelling.
+---
 
-![Pronunciations shows seven matches across three chapters, a highlighted example, and two listening buttons.](docs/screens/pronunciations.png)
+## 🎬 One-Click 1080p YouTube Study Videos & AI Auto-Publisher
 
-**Fix a term once for the whole book.** Open **Pronunciations → Review automatic** to compare two readings of the same sentence. Choose **Keep original** to skip a correction. For other terms, try an editable suggestion or type your own and select **Apply to book**. Your choices carry into later chapters.
+Turn any chapter into a publication-ready **1080p YouTube study video** (`Ctrl+Y`) complete with synced PDF diagrams, AI-narrated table cards, burned-in live captions, live stereo waveform, clickable chapter timestamps, and automatic Creative Commons attribution ([docs/14-YouTube-Publishing.md](docs/14-YouTube-Publishing.md)):
 
-The guide grew from 18 to **225 terms**. On our OpenStax test book, the studio also built 220 phrase suggestions for Mira from the chapter glossaries. [See what runs automatically and how to undo it](docs/12-Pronunciations.md).
+![YouTube video studio dialog showing Dark Study theme, local GPU artwork model selector, synced PDF diagrams, live captions, and companion study app settings.](docs/screens/youtube-video.png)
 
-If a chapter defines HR as heart rate, the speech engine can read “100 bpm” as “100 beats per minute” and expand HR in the same sentence. The original PDF stays intact. **Speech settings** shows the wording, lets you edit several rules together and adjusts pauses between recordings.
-
-![The speech settings panel shows how a short sentence with HR and bpm will sound.](docs/screens/speech.png)
-
-**Check audio** can sample up to eight recordings or compare every recording in the export against its script. Stop and resume a long check without transcribing the same audio twice. Filter by possible number changes, missing words or other differences. Play the passage, mark it reviewed or jump to the script. Whisper sometimes mishears medical terms, so you decide which takes to replace.
-
-## Review a recurring word once
-
-Whisper heard *oracle* in five recordings of *auricle* in this two-chapter demo. **Audio report → Recurring terms** puts the recordings side by side with the script. Listen to examples, mark matching differences reviewed together, or try a pronunciation and come back to the same sample. [See which findings stay separate](docs/11-Desktop.md#review-recurring-terms).
-
-![The studio highlights auricle in the script and oracle in the local transcript. Five recordings share that difference.](docs/screens/recurring-terms.png)
+- **Smart Table Engine & 100% Page-Synced Visuals:** Automatically crops labeled figures, pure-vector drawings, multi-page tables (split into crisp widescreen 220 DPI cards with repeated column headers), and meaningful uncaptioned images. While a table is on screen, local **Qwen3-VL 4B** narrates a natural 2–4 sentence study overview instead of reading rows verbatim.
+- **Vision-QA'd Local Artwork + 4-Candidate Thumbnail Lab:** Generates dark editorial artwork locally (`Z-Image-Turbo`, `FLUX.2 [klein] 4B`, or `Qwen-Image 2.1`) in zero-OOM isolated subprocesses, visually inspects every image with **Qwen3-VL 4B** (auto-retrying any text/artifact flaws), renders **4 distinct `1280×720` thumbnail layouts** (including a **Diagram Study Split** featuring a real textbook figure), and scores them at mobile-feed scale to pick the **★ AI Winner**.
+- **Search-First YouTube SEO & Safe Publishing:** Automatically detects open-textbook publishers (`OpenStax`, `LibreTexts`, `MIT OpenCourseWare`, `CK-12`) to format clean `<Publisher> <Book> Chapter <N> Audiobook | <Topic>` titles (strictly ≤ 100 chars with graceful tightening), places high-intent student search queries first in tags, sanitizes forbidden `<`/`>` characters in descriptions, locks Creative Commons attribution against truncation, uploads via 8 MB resumable chunks, and inserts each chapter into the book's series playlist in **exact numeric chapter order**.
 
 <details>
-<summary><strong>See a local speech check on the demo PDF</strong></summary>
+<summary><strong>See the In-App YouTube Publisher, Thumbnail Lab & Guided Setup Wizard</strong></summary>
 
-![A real Whisper comparison of six short recordings from the demonstration document.](docs/screens/audio-report.png)
+<br>
+
+![In-app YouTube AI Publisher showing SEO title options, 4 Vision-ranked 1280x720 thumbnails, chapter-ordered playlist settings, and 1-click upload.](docs/screens/youtube-publish.png)
+
+![Guided step-by-step YouTube OAuth setup wizard designed for non-technical users.](docs/screens/youtube-wizard.png)
 
 </details>
 
-## Explore the earlier interactive design
+---
 
-![The original browser prototype showing reading modes and a listening time estimate.](docs/screens/reading-plan.png)
+## 🛡️ 3-Layer Automated Spoken Narration QA & Self-Healing
 
-1. Download [Listening-Studio.html](prototype/Listening-Studio.html) using GitHub's raw-file download, or extract it from the repository ZIP. Open the saved file in a current desktop browser.
-2. Choose **Drive** to keep lesson prose and chapter reviews, **Study** to add definitions and questions, or **Recaps** for a shorter review session. Use the switches to customize any preset.
-3. Choose **Chapters** and try **Heart & circulation**. Adjust the estimated speaking rate. The book length updates as you change the plan.
-4. Open **Narrator**, try Mira and Rowan, then compare takes A and B. **Save plan** downloads your choices as JSON. It does not make an audiobook yet.
+Autoregressive neural TTS models occasionally suffer post-speech decoding loops ("water gargling"), dropped sentences, or word repetitions over multi-hour books. **AudiobookFromPDF** catches and heals these automatically before audio is mixed or uploaded:
 
-The preview runs offline. It includes original speech examples and chapter metadata. The PDF, private reference recordings and AI models are excluded.
+```mermaid
+flowchart LR
+    A["Neural TTS Take"] --> B["Layer 1: Acoustic Guard (<2 ms)\nRunaway dur · Loops · Stalls · Clipping"]
+    B -- "Glitch detected" --> C["Auto-Retry (Fresh Seed\n+ Sentence/Clause Split)"]
+    C --> B
+    B -- "PASS" --> D["Layer 2: Whisper GPU Audit\nTail gargles · Dropped/extra words"]
+    D -- "Glitch detected" --> E["Auto-Heal Affected Takes\n& Re-Verify via Whisper"]
+    E --> D
+    D -- "PASS" --> F["Layer 3: 13-Point Video QA Gate\nBlocks YouTube upload on FAIL"]
+```
 
-## What we measured in the original layout study
+- **Layer 1 — Per-Take Acoustic Guard & Self-Healing (`<2 ms/take`):** Enforces tight dynamic token budgets, validates every new and cached WAV for runaway duration, spectral gargle loops, tonal drones, internal dead-air stalls (`≥ 2.4s`), truncations, and clipping, and automatically retries failed takes with salted seeds or automatic sentence/clause splitting + seamless stitching.
+- **Layer 2 — Full-Chapter Local Whisper GPU ASR Audit (`~22.5× RT`):** Automatically runs local Whisper `small.en` across every raw chapter take (SQLite-cached by WAV SHA-256 so re-renders are instant), filters Whisper 30-second zero-padding phantom hallucinations, flags audible post-speech tails (`≥ 2.5s`), dropped words, or repetition loops, and automatically re-records and re-verifies any failed takes before music mixing.
+- **Layer 3 — Hard YouTube Upload Gate:** Writes `Narration-QA.txt` and `QA-Report.txt` (`13` automated checks covering A/V sync, loudness, thumbnail, synced diagrams, 100% visual coverage, Vision Artwork QA, slide pacing, table guard, chapters, **Spoken Narration QA**, CC attribution, and study companion link) and automatically blocks YouTube upload if any check reports `FAIL`.
+
+---
+
+## 🎵 Automatic Local Background Music & Broadcast Mastering
+
+**Locally composed, zero cloud APIs, zero VRAM crashes.** Open **Background music** (`Ctrl+M`) to underscore any audiobook ([docs/13-Background-Music.md](docs/13-Background-Music.md)):
+
+![Background music dialog showing ACE-Step 1.5 XL Turbo, Auto mood detection, automatic audio balancing, and live narrator preview controls.](docs/screens/background-music.png)
+
+- **Auto Mood Detection:** Analyzes book prose offline to choose an unobtrusive instrumental mood (*Focus Study*, *Warm Documentary*, *Cinematic Wonder*, *Suspense Underscore*, *Calm Ambient*, or *Warm Lo-Fi Study*), with optional per-chapter variation.
+- **ACE-Step 1.5 XL Turbo (GPU) + CPU & Custom Fallbacks:** Runs 48 kHz stereo diffusion inside an isolated subprocess with DynamicVRAM (`comfy-aimdo`), sequential CLIP → DiT → VAE unloading, and seamless equal-power crossfade looping. Automatically releases any warm Qwen3-TTS session first so VRAM never collides. Includes a zero-VRAM **Ambient Synth** (CPU) and **Custom Audio File** import.
+- **Vocal-Preserving Auto-Balancing:** Independently measures voice and music loudness (EBU R128), carves a vocal clarity EQ pocket (`550 Hz` & `1.8 kHz`), applies **120 ms lookahead smooth sidechain ducking** (`110 ms` attack, `1100 ms` release), adds chapter intro/outro fades, and masters to **−19 LUFS / −2 dBTP** (or −16 LUFS) with **100% character-identical Whisper transcription clarity** vs. dry speech.
+
+---
+
+## 🗣️ Pronunciations, Glossaries & Script Control
+
+The narrator learns from textbook glossaries without reading them aloud ([docs/12-Pronunciations.md](docs/12-Pronunciations.md)):
+
+![Pronunciations dialog showing matches across chapters, highlighted context, and side-by-side preview playback.](docs/screens/pronunciations.png)
+
+- **Voice-Aware Medical Glossary Engine (225 Terms):** Automatically applies only the pronunciation fixes each voice actually needs (e.g., Windows voices read *chyme* like *chime*, while Mira pronounces it naturally) plus 220+ glossary-derived phrase suggestions.
+- **Scientific Units, Equations & Ions:** Cleanly expands `100 bpm`, `120 mmHg`, `1.5 to 2 m2` → `1.5 to 2 square meters`, `cm3`, `L/min`, `Ca2+`, and chapter-defined acronyms (`HR` → `heart rate`) without modifying your source PDF.
+- **One-Fix-Across-Book & Recurring-Term Review:** Compare readings side-by-side, apply a correction to every chapter at once, or open **Audio report → Recurring terms** to review and resolve repeated Whisper differences together.
+
+<details>
+<summary><strong>See Speech Settings, Recurring Terms & Local Whisper Audio Report</strong></summary>
+
+<br>
+
+![Speech settings panel showing live spoken previews for HR and bpm.](docs/screens/speech.png)
+
+![Recurring terms review grouping five matching pronunciation differences side by side.](docs/screens/recurring-terms.png)
+
+![Local Whisper audio comparison report.](docs/screens/audio-report.png)
+
+</details>
+
+---
+
+## 📦 Easy Windows Installer, Storage Manager & Interactive Tutorial
+
+- **Lightweight Setup Wizard (`~107 MB`) & Portable ZIP:** Choose any drive or folder for the app and a separate drive for your library and AI models — ideal for multi-drive desktops or single-drive `C:` laptops with zero admin rights.
+- **In-App 10× Parallel Model Downloader & Drive Migration:** Download local GPU packs with pause/resume and SHA-256 verification inside **Models & storage**, or move your library and models to another drive anytime with verified byte-size checks.
+- **Compact Window & Built-In Animated Tutorial (`? Tutorial` / `Ctrl+H`):** Clean non-fullscreen layout verified down to `940×660` with zero button clipping, live chapter status badges (`✓ YT`, `✓ Video`, `✓ Audio`), and an 8-step 60 FPS animated onboarding guide + interactive spotlight tour (with instant 1-click **Skip** and **Don't show on startup**).
+
+![Models & storage dialog showing user-chosen model install folder, free disk space, and downloadable local AI packs.](docs/screens/models-manager.png)
+
+<details>
+<summary><strong>See the 60 FPS Animated Onboarding Tutorial & Live Spotlight Tour</strong></summary>
+
+<br>
+
+![Animated 8-step interactive tutorial walkthrough.](docs/screens/tutorial-animated.png)
+
+![Live interactive spotlight tour highlighting real studio controls.](docs/screens/tutorial-spotlight.png)
+
+</details>
+
+---
+
+## ⚡ Measured Local GPU Performance
+
+Tested locally on a single Windows PC (**NVIDIA RTX 5060 Ti 16 GB**, zero cloud APIs):
+
+| Pipeline Stage | Local Engine | Measured Speed / Quality |
+| --- | --- | --- |
+| **Neural Narration** | Qwen3-TTS 1.7B (`Mira` / `Rowan`, CUDA graphs) | **2.62× real time** (`64.6s` audio in `24.7s`; warm preview retakes in **2.1s**) |
+| **Spoken Narration QA** | OpenAI Whisper `small.en` (CUDA FP16, SQLite-cached) | **~22.5× real time** (`~2.5 min` for a 60-min chapter; `0s` on cached re-renders) |
+| **Background Music** | ACE-Step 1.5 XL Turbo (isolated DynamicVRAM) | **48 kHz stereo** seamless loop · **100% speech clarity** verified (`−19.2 LUFS`) |
+| **AI Chapter Artwork** | Z-Image-Turbo 6B / FLUX.2 [klein] 4B | **~4s/img** (Z-Image-Turbo) · **~1.5s/img** (FLUX.2 Klein) · Qwen3-VL Vision QA |
+| **1080p Video Encode** | Bundled FFmpeg 9.0.2 (`stillimage` + 4 fps ASS / NVENC) | **~41–43× real time** (`98 min` 1080p MP4 + waveform + captions in **2m 23s**) |
+| **Automated Test Suite** | `python -m unittest discover -s tests` | **79 automated unit & GUI tests passing** |
+
+<details>
+<summary><strong>Original 1,347-Page Layout Study & Interactive Browser Prototype</strong></summary>
 
 | OpenStax Anatomy and Physiology 2e | Local result |
 | --- | ---: |
 | PDF pages and chapter count | 1,347 pages · 28 chapters |
 | Matched end-section headings | 136 of 136 |
-| Interactive link boxes | 187, including 8 across page breaks |
-| Glossary material identified | About 55,900 word-like units |
-| Drive estimate at 150 words per minute | 50 hr 34 min |
-| Estimated listening saved against all chapter regions | **11 hr 25 min** |
+| Interactive link boxes filtered | 187 (including 8 across page breaks) |
+| Glossary material filtered | ~55,900 word-like units |
+| Drive-mode listening saved vs. verbatim PDF | **11 hr 25 min saved** |
 
-The study included some captions that the desktop app now mutes in Drive mode. Desktop estimates use the current script at 150 words per minute. Actual durations vary with the voice, punctuation and pauses.
+An offline HTML design prototype is also preserved at [prototype/Listening-Studio.html](prototype/Listening-Studio.html) with embedded synthetic voice samples (`Mira` & `Rowan`, no human voice cloned).
 
-## Choose a narrator by ear
+![Original browser prototype showing reading modes and listening time estimate.](docs/screens/reading-plan.png)
 
-![The narrator screen playing the second synthetic voice with take controls and a waveform of the selected recording.](docs/screens/narrators.png)
-
-In the HTML prototype, both narrators read the same original passage based on the subject of [heart anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-1-heart-anatomy). The synthetic voices were designed and rendered locally with Qwen3-TTS. No human voice was cloned for these examples.
-
-<details>
-<summary><strong>See chapter selection</strong></summary>
-
-![Chapter selection with measured page ranges and time estimates.](docs/screens/chapters.png)
+![Prototype narrator comparison screen.](docs/screens/narrators.png)
 
 </details>
 
-## What’s next
+---
 
-- Test pronunciations, abbreviations and paragraph breaks over longer listening sessions.
-- Handle scanned pages and books with missing bookmarks. Evaluate a small local classifier for ambiguous sections.
-- Test recurring medical pronunciations and compare flagged passages across narrators.
-- Add code signing and GitHub Releases automation (native Setup Wizard + optional Inno Setup 6 `packaging/AudiobookFromPDF.iss`) after final redistribution review of third-party licenses.
-
-## Engineering notes
+## 📚 Engineering Documentation
 
 | Topic | Documentation |
 | --- | --- |
-| Product and editor | [Studio](docs/01-Studio.md) · [PDF to script](docs/02-Script.md) · [Desktop guide](docs/11-Desktop.md) |
-| Local AI & audio | [Voice research](docs/03-Voices.md) · [Local models and rollout](docs/10-Local-AI.md) · [Background music & balancing](docs/13-Background-Music.md) · [YouTube auto-publishing](docs/14-YouTube-Publishing.md) |
-| Architecture | [Worker contracts and recovery](docs/04-Engineering.md) · [Storage and installation](docs/05-Storage.md) |
-| Production | [Sound and export](docs/06-Audio.md) · [Pronunciations](docs/12-Pronunciations.md) · [Acceptance tests](docs/08-Verification.md) |
-| Textbooks | [Drive mode](docs/09-Textbook.md) · [Profile JSON](planning/drive-profile.json) · [Measured results](planning/local-results.json) |
-| Roadmap | [Original roadmap](docs/07-Delivery.md) · [Prioritized textbook milestone](docs/10-Local-AI.md#revised-implementation-order) · [Issue backlog](planning/backlog.csv) |
+| **Desktop & Editor** | [Desktop guide](docs/11-Desktop.md) · [Studio overview](docs/01-Studio.md) · [PDF to script](docs/02-Script.md) · [Drive mode](docs/09-Textbook.md) |
+| **Local AI & Media** | [Local models & benchmarks](docs/10-Local-AI.md) · [Voice research](docs/03-Voices.md) · [Background music & balancing](docs/13-Background-Music.md) · [YouTube auto-publishing](docs/14-YouTube-Publishing.md) |
+| **Architecture & QA** | [Worker contracts & recovery](docs/04-Engineering.md) · [Storage & installation](docs/05-Storage.md) · [Sound & export](docs/06-Audio.md) · [Pronunciations](docs/12-Pronunciations.md) · [Acceptance tests](docs/08-Verification.md) |
+| **Planning & Data** | [Roadmap](docs/07-Delivery.md) · [Drive profile JSON](planning/drive-profile.json) · [Measured results](planning/local-results.json) · [Backlog](planning/backlog.csv) |
 
-The [desktop guide](docs/11-Desktop.md) describes the working PySide6 build. Earlier design documents describe the proposed long-term architecture.
+---
 
-## Contributing safely
+## Contributing Safely
 
-Use original fixtures and licensed synthetic samples. Keep PDFs, reference voices, weights, credentials and personal project data out of Git. The approved prototype contains four embedded synthetic demo clips. Review the release file list before publishing. Current source license is undecided. Review code, runtime, voice and weight licenses separately.
+Use original fixtures and licensed synthetic samples. Keep private PDFs, reference voices, model weights, OAuth credentials/tokens, and personal library data strictly out of Git. Review third-party code, runtime, voice, and model weight licenses separately before redistributing builds.
 
-## Source and attribution
+## Source & Attribution
 
-The HTML prototype uses chapter names and structure from OpenStax, [Anatomy and Physiology 2e](https://openstax.org/details/books/anatomy-and-physiology-2e). The desktop screenshot uses an original example document. This independent project is unaffiliated with OpenStax.
+The live YouTube demo playlist and Chapter 13 audio example are non-commercial educational adaptations of OpenStax, [Anatomy and Physiology 2e](https://openstax.org/details/books/anatomy-and-physiology-2e), © 2026 Rice University. This independent project is unaffiliated with OpenStax.
 
-Access for free at openstax.org. [Anatomy and Physiology 2e](https://openstax.org/books/anatomy-and-physiology-2e/pages/1-introduction), OpenStax, © 2026 Rice University. The adapted chapter map and textbook-derived portions are shared under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The adaptation groups sections for listening and adds word counts. The textbook PDF is excluded.
+- **Access for free at [openstax.org](https://openstax.org/details/books/anatomy-and-physiology-2e).**
+- Textbook-derived demo content and chapter structure are shared under [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)](https://creativecommons.org/licenses/by-nc-sa/4.0/). The textbook PDF itself is excluded from this repository.
