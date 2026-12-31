@@ -259,7 +259,7 @@ def upload_video_resumable(
 
     snippet = {
         "title": title[:100],
-        "description": description[:5000],
+        "description": youtube_ai.sanitize_description(description)[:5000],
         "categoryId": str(category_id or "27"),
         "defaultLanguage": language or "en",
         "defaultAudioLanguage": language or "en",
@@ -598,7 +598,7 @@ def update_video_metadata(access_token, video_id, package, privacy=None, update_
         "id": video_id,
         "snippet": {
             "title": package["title"][:100],
-            "description": package["description"][:5000],
+            "description": youtube_ai.sanitize_description(package["description"])[:5000],
             "tags": package.get("tags") or [],
             "categoryId": str(package.get("category_id") or "27"),
             "defaultLanguage": package.get("language") or "en",

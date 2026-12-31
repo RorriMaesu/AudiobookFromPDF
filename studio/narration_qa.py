@@ -295,10 +295,31 @@ def _norm_compare_tokens(text):
     return speech_diff.tokens(s)
 
 
+def _filter_whisper_padding_hallucinations(segs, wav_dur):
+    """Drop phantom Whisper segments hallucinated inside Whisper's 30s zero-padding past wav_dur."""
+    valid = []
+    for s in (segs or []):
+        start = float(s.get("start", 0.0))
+        end = float(s.get("end", 0.0))
+        logp = float(s.get("avg_logprob", 0.0))
+        # A real spoken segment cannot start after the WAV has already ended!
+        if start >= wav_dur - 0.12:
+            continue
+        # Whisper sometimes hallucinates multi-second text overshooting the WAV end at very low logprob
+        if end > wav_dur + 1.2 and logp < -0.95:
+            continue
+        valid.append(dict(s, end=min(end, wav_dur)))
+    return valid
+
+
 def evaluate_whisper_result(expected_text, wav_dur, active_start, active_end, active_arr, sr, whisper_res, voice=""):
     """Evaluate a Whisper transcription + timestamps against expected script & waveform energy."""
-    heard = str((whisper_res or {}).get("text") or "").strip()
-    segs = list((whisper_res or {}).get("segments") or [])
+    raw_segs = list((whisper_res or {}).get("segments") or [])
+    segs = _filter_whisper_padding_hallucinations(raw_segs, wav_dur) if raw_segs else []
+    if raw_segs and len(segs) < len(raw_segs):
+        heard = " ".join(str(s.get("text") or "").strip() for s in segs).strip()
+    else:
+        heard = str((whisper_res or {}).get("text") or "").strip()
     exp_toks = _norm_compare_tokens(expected_text)
     hrd_toks = _norm_compare_tokens(heard)
 

@@ -279,6 +279,19 @@ def _sanitize_hashtags(raw_tags):
     return out or ["#Audiobook", "#StudyWithMe", "#Education"]
 
 
+def sanitize_description(text):
+    """Sanitize a YouTube description so angle brackets (<, >) or control chars never trigger HTTP 400."""
+    s = str(text or "")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = s.replace("<=", "≤").replace(">=", "≥")
+    s = s.replace("->", "→").replace("<-", "←")
+    s = re.sub(r"<\s*(?=\d)", "less than ", s)
+    s = re.sub(r">\s*(?=\d)", "greater than ", s)
+    s = s.replace("<", "").replace(">", "")
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
+    return s.strip()
+
+
 def _compose_description(
     book_title, chapter_title, hook, learning_points, chapters_lines,
     companion_label, companion_url, hashtags, license_info, custom_attribution="",
@@ -313,13 +326,13 @@ def _compose_description(
         attr_lines.append(narrator_note)
     if hashtags:
         attr_lines.append(" ".join(hashtags))
-    locked_footer = "\n\n".join(attr_lines).strip()
+    locked_footer = sanitize_description("\n\n".join(attr_lines).strip())
 
-    body = "\n\n".join(blocks).strip()
+    body = sanitize_description("\n\n".join(blocks).strip())
     max_body = max(400, 4950 - len(locked_footer) - 4)
     if len(body) > max_body:
         body = body[:max_body - 1].rsplit("\n", 1)[0] + "…"
-    return (f"{body}\n\n{locked_footer}".strip() if locked_footer else body)[:5000]
+    return sanitize_description(f"{body}\n\n{locked_footer}".strip() if locked_footer else body)[:5000]
 
 
 def _extract_chapters_from_yt_txt(yt_txt_path):
@@ -700,6 +713,6 @@ def refresh_publish_package_seo(root, book, prefs, edition, mp4_path=None):
     pkg["title"] = seo_titles[0]
     pkg["title_options"] = seo_titles
     pkg["tags"] = new_tags
-    pkg["description"] = new_desc
+    pkg["description"] = sanitize_description(new_desc)[:5000]
     write(pkg_path, pkg)
     return pkg

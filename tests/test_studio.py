@@ -1503,6 +1503,16 @@ class StorageOnboardingAndModelManagerTests(unittest.TestCase):
         url = "https://models.local.test/model.bin"
         models_root = storage.directory(DATA / "test-models-dl")
 
+        # YouTube forbids '<' and '>' in descriptions (e.g. 'Urine volume <2L/day')
+        clean_desc = youtube_ai.sanitize_description(
+            "• Urine volume <2L/day and GFR >= 90 -> filtered cleanly <tag>."
+        )
+        self.assertNotIn("<", clean_desc)
+        self.assertNotIn(">", clean_desc)
+        self.assertIn("less than 2L/day", clean_desc)
+        self.assertIn("≥ 90", clean_desc)
+        self.assertIn("→", clean_desc)
+
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             # 1. Fresh download + SHA-256 verification
             target1 = models_root / "fresh" / "model.bin"
@@ -2747,6 +2757,16 @@ class YouTubeVideoTests(unittest.TestCase):
             seen_urls.append((req.get_method(), req.full_url))
             return FakeResp({"id": "VID_3"})
 
+        # YouTube forbids '<' and '>' in descriptions (e.g. 'Urine volume <2L/day')
+        clean_desc = youtube_ai.sanitize_description(
+            "• Urine volume <2L/day and GFR >= 90 -> filtered cleanly <tag>."
+        )
+        self.assertNotIn("<", clean_desc)
+        self.assertNotIn(">", clean_desc)
+        self.assertIn("less than 2L/day", clean_desc)
+        self.assertIn("≥ 90", clean_desc)
+        self.assertIn("→", clean_desc)
+
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             res = youtube_publish.update_video_metadata(
                 "ya29.fake", "VID_3", refreshed, update_thumbnail=False,
@@ -2895,6 +2915,25 @@ class YouTubeVideoTests(unittest.TestCase):
         )
         self.assertFalse(w_drop["ok"])
         self.assertTrue(any(i["code"] == "dropped_words" for i in w_drop["issues"]))
+
+        # Whisper 30s zero-padding phantom hallucinations past wav_dur are ignored (e.g. Ch 21 seg #198)
+        w_pad_hal = narration_qa.evaluate_whisper_result(
+            "Bind to the cell membrane of the pathogen that activates it, labeling it for phagocytosis (opsonization)",
+            7.19, 0.0, 7.0, speech_like(7.19, 35), sr,
+            dict(
+                text="Bind to the cell membrane of the pathogen that activates it, labeling it for phagocytosis, and the way that we can do that is immunization and immunization.",
+                segments=[
+                    dict(start=0.0, end=6.0, avg_logprob=-0.24, compression_ratio=1.12,
+                         text=" Bind to the cell membrane of the pathogen that activates it, labeling it for phagocytosis,"),
+                    dict(start=6.0, end=11.0, avg_logprob=-1.52, compression_ratio=1.40,
+                         text=" and the way that we can do that is to make sure"),
+                    dict(start=11.0, end=15.0, avg_logprob=-1.52, compression_ratio=1.40,
+                         text=" immunization and immunization."),
+                ],
+            ),
+            voice="qwen:Mira",
+        )
+        self.assertTrue(w_pad_hal["ok"], w_pad_hal)
 
         # 5. Layer 3 Production QA hard FAIL gate blocks glitched narration from YouTube upload
         exp_dir = storage.directory(base / "exp_gate")
